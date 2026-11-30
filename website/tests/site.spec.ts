@@ -120,6 +120,12 @@ test('primary navigation reaches Contribute and exposes GitHub access', async ({
   await expect(
     page.getByRole('link', { name: 'View genomeOS on GitHub' }).first(),
   ).toHaveAttribute('href', 'https://github.com/genomeOS/genomeOS');
+  await expect(
+    page.getByRole('link', { name: 'View genomeOS on X' }).first(),
+  ).toHaveAttribute('href', 'https://x.com/genomeOSorg');
+  await expect(
+    page.getByRole('link', { name: 'View genomeOS on LinkedIn' }).first(),
+  ).toHaveAttribute('href', 'https://www.linkedin.com/company/genomeos-foundation');
 
   if (isMobile) {
     await page.getByText('Menu', { exact: true }).click();
