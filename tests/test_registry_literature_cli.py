@@ -185,7 +185,7 @@ def test_registry_cli_carries_literature_population_and_alias(tmp_path):
     populations, aliases = read_registry(out)
     row = populations.loc[populations["population_id"] == "literature-sami"].iloc[0]
     assert (row["lat"], row["lon"], row["uncertainty_radius_km"]) == (68.0, 24.0, 450.0)
-    assert row["registry_version"] == "0.1.0"
+    assert row["registry_version"].startswith("0.1.0+sha256.")
     assert (aliases["label"] == "Sami").any()
     assert (aliases.loc[aliases["label"] == "Sami", "source"] == "literature").all()
 
