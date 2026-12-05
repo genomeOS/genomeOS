@@ -4,6 +4,11 @@
         --wbbc-regions docs/research/wbbc-regions-2026-09-17.tsv \
         --release-version 0.1.0 --out data/registry-v1
 
+Reviewed literature populations enter through `--literature-populations` and
+`--literature-aliases` together; the two files are described in
+`docs/literature-registry-input.md`. Neither is generated, and a blank coordinate, radius or
+location type is an error rather than a default.
+
 HGDP input must follow the curated five-column contract documented in
 `docs/hgdp-registry-input.md`.
 
@@ -32,7 +37,7 @@ from genomeos.registry.release_contract import (
     identify_input,
     validate_release_version,
 )
-from genomeos.registry.sources import afnd, hgdp, wbbc
+from genomeos.registry.sources import afnd, hgdp, literature, wbbc
 
 
 def _release_version(value: str) -> str:
@@ -65,6 +70,16 @@ def main() -> None:
     )
     ap.add_argument("--afnd", type=Path)
     ap.add_argument(
+        "--literature-populations",
+        type=Path,
+        help="reviewed literature populations TSV; see docs/literature-registry-input.md",
+    )
+    ap.add_argument(
+        "--literature-aliases",
+        type=Path,
+        help="reviewed literature aliases TSV; must accompany --literature-populations",
+    )
+    ap.add_argument(
         "--wbbc-regions",
         type=Path,
         help="reviewed four-row WBBC regional geography TSV",
@@ -72,6 +87,10 @@ def main() -> None:
     ap.add_argument("--release-version", type=_release_version, required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
+    if (args.literature_populations is None) != (args.literature_aliases is None):
+        ap.error(
+            "--literature-populations and --literature-aliases must be supplied together"
+        )
     if os.path.lexists(os.fspath(args.out)):
         ap.error(f"registry publication destination already exists: {args.out}")
 
@@ -116,6 +135,28 @@ def main() -> None:
                 ]
             )
             loaded.append(wbbc.load(wbbc_snapshot, args.release_version))
+        if args.literature_populations is not None:
+            populations_snapshot, populations_input = _snapshot(
+                args.literature_populations, snapshot_dir, "literature-populations"
+            )
+            aliases_snapshot, aliases_input = _snapshot(
+                args.literature_aliases, snapshot_dir, "literature-aliases"
+            )
+            inputs.extend(
+                [
+                    populations_input,
+                    aliases_input,
+                    _implementation_input(
+                        "genomeos/registry/sources/literature.py",
+                        Path(literature.__file__).resolve(),
+                    ),
+                ]
+            )
+            loaded.append(
+                literature.load(
+                    populations_snapshot, aliases_snapshot, args.release_version
+                )
+            )
 
         populations, aliases = build_registry(loaded)
         manifest = publish_registry(
