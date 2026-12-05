@@ -206,6 +206,12 @@ reconstructed: `scripts/fetch_map_hbs.py --out <path>` writes the `Explorer:HbS_
   (India, an 1018); and the single row carrying ac 121 is id 1075 (Belgium, an 19,150). No row in the
   layer has a `sample_size` of 224 at all; the two rows at 246 are id 1193 (Italy, genotype total 246,
   ac 5) and id 91 Arends 1973 (Venezuela, genotype total 243, ac 27).
+- **What the count leg is worth.** The counts corroborate the identity search; they do not independently
+  confirm it. A MAP row that ingested all 546 genotyped individuals rather than the 470
+  relatedness-excluded ones would miss on counts while describing the same cohort, so an exact-count
+  match is evidence of a collision while an exact-count miss is not proof of its absence. The result
+  above rests on the identity search, which is near-conclusive on its own terms, and the counts are
+  consistent with it rather than a second confirmation of it.
 - **Homonym control.** The single population-label hit is survey id 12: Adamson 1951, *Nigeria*,
   "Haematological and biochemical findings in Hausa males", present in both layers. Hausa is an
   ethnicity across Nigeria, Niger and Sudan, so a match taken on the population label alone would
