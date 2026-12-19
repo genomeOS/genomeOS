@@ -54,8 +54,9 @@ from genomeos.observations.sources.gnomad_recount.rule import (
 )
 from genomeos.tables.binned import BINNED_COLUMNS, SOURCE_RECORD_ID_TEMPLATE
 
-#: O1, decided 2026-11-21 in #509. Population samples by design, and no disease cohort removed by policy;
-#: the module docstring carries the evidence. One place, so the CLI, the docs and the fixtures cannot drift.
+#: O1, decided 2026-12-19 in #509 (option (a), proposed there 2026-11-27). Population samples by design,
+#: and no disease cohort removed by policy; the module docstring carries the evidence. One place, so the
+#: CLI, the docs and the fixtures cannot drift.
 RECOUNT_SAMPLING_DESIGN = "population_random"
 RECOUNT_DISEASE_ASCERTAINMENT_EXCLUDED = False
 
