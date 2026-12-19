@@ -661,8 +661,12 @@ np.savez(
     after = np.load(tmp_path / "after.npz")
 
     np.testing.assert_array_equal(after["draw_ids"], np.asarray(before.draw_ids))
-    np.testing.assert_array_equal(after["mean_draws"], before.mean_draws)
-    np.testing.assert_array_equal(after["concentration"], before.concentration)
+    # The round trip must not change these numbers, but this comparison spans two processes and
+    # therefore two BLAS runs: summation order differs and the last bit can move (observed max
+    # absolute differences 1.7e-16 to 2.2e-16, #517). A tolerance one order of magnitude above
+    # that still fails on a real change: a lost cast, a dropped draw, a rewritten parameter.
+    np.testing.assert_allclose(after["mean_draws"], before.mean_draws, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(after["concentration"], before.concentration, rtol=1e-12, atol=1e-12)
 
 
 def test_save_fit_materializes_legacy_inference_data_containers(fit, tmp_path):
