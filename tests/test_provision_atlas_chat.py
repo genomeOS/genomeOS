@@ -209,10 +209,11 @@ def test_dry_run_is_the_default_prints_the_whole_plan_and_runs_nothing(
     assert cloud.calls == [], "dry-run executes nothing"
     assert "Pass --apply" in out
     for fragment in (
-        "services enable aiplatform.googleapis.com run.googleapis.com secretmanager.googleapis.com "
-        "cloudbuild.googleapis.com artifactregistry.googleapis.com",
+        "services enable " + " ".join(chat.APIS),
         "iam service-accounts create atlas-chat",
         f"--member={MEMBER} --role=roles/aiplatform.user",
+        # Read-only, and only so a restart can seed the day's spend (design §7.7).
+        f"--member={MEMBER} --role=roles/monitoring.viewer",
         "secrets create atlas-chat-session-secret",
         "--data-file=-",
         f"--member={MEMBER} --role=roles/secretmanager.secretAccessor",
@@ -226,7 +227,8 @@ def test_dry_run_is_the_default_prints_the_whole_plan_and_runs_nothing(
         "--port=8011",
         "--allow-unauthenticated",
         f"ATLAS_CHAT_GCP_PROJECT={PROJECT},ATLAS_CHAT_ORIGINS=https://genome-os.org",
-        "ATLAS_CHAT_MODEL=gemini-3.8-flash",
+        "ATLAS_CHAT_MODEL=gemini-3.1-flash-lite",
+        "ATLAS_CHAT_BUDGET_SEED=monitoring",
         "--set-secrets=ATLAS_CHAT_SESSION_SECRET=atlas-chat-session-secret:",
         "--member=allUsers --role=roles/run.invoker",
         "alpha quotas info list --service=aiplatform.googleapis.com",
@@ -246,7 +248,7 @@ def test_apply_provisions_a_fresh_project_and_never_shows_the_secret(
     assert SECRET_VALUE not in captured.out + captured.err
     assert cloud.stdin == [SECRET_VALUE], "the value is piped once, on stdin"
     assert not any(SECRET_VALUE in arg for call in cloud.calls for arg in call)
-    assert cloud.project_iam == {"roles/aiplatform.user": {MEMBER}}
+    assert cloud.project_iam == {"roles/aiplatform.user": {MEMBER}, "roles/monitoring.viewer": {MEMBER}}
     assert cloud.secret_iam == {"roles/secretmanager.secretAccessor": {MEMBER}}
     assert cloud.service_iam == {"roles/run.invoker": {"allUsers"}}
     assert cloud.images == {IMAGE}
@@ -287,13 +289,15 @@ def test_the_quota_preference_is_set_when_the_model_has_its_own_quota(
             "isFixed": False,
             "dimensions": ["base_model"],
             "dimensionsInfos": [
-                {"dimensions": {"base_model": "gemini-3.8-flash"}, "details": {"value": "60"}}
+                {"dimensions": {"base_model": chat.DEFAULT_MODEL}, "details": {"value": "60"}}
             ],
         }
     ]
     assert chat.main(["--project", PROJECT, "--apply"]) == 0
     update = next(call for call in cloud.calls if call[:4] == ["alpha", "quotas", "preferences", "update"])
-    assert "--preferred-value=4" in update and "--dimensions=base_model=gemini-3.8-flash" in update
+    assert "--preferred-value=4" in update
+    assert f"--dimensions=base_model={chat.DEFAULT_MODEL}" in update
+    assert chat.DEFAULT_MODEL == "gemini-3.1-flash-lite"
     assert "preference set to 4/min" in capsys.readouterr().out
 
 
@@ -318,10 +322,15 @@ def test_uncommitted_build_inputs_stop_apply(cloud: FakeCloud, monkeypatch: pyte
 
 
 def test_the_project_comes_from_the_caller_only(capsys: Capsys, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("GENOMEOS_GCP_PROJECT", raising=False)
+    """The assistant has its own project (owner decision 2), so the Atlas web project's variable
+    is not a default here: only --project or ATLAS_CHAT_GCP_PROJECT names it."""
+    monkeypatch.setenv("GENOMEOS_GCP_PROJECT", "some-other-project")
+    monkeypatch.delenv("ATLAS_CHAT_GCP_PROJECT", raising=False)
     assert chat.main([]) == 2
-    assert "project ids are not stored in git" in capsys.readouterr().err
+    assert "ATLAS_CHAT_GCP_PROJECT" in capsys.readouterr().err
     assert chat.main(["--project", "Not A Project"]) == 2
+    monkeypatch.setenv("ATLAS_CHAT_GCP_PROJECT", "Not A Project")
+    assert chat.main([]) == 2
 
 
 def test_the_origin_is_the_production_site_the_image_and_the_site_name() -> None:

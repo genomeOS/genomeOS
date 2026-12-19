@@ -8,8 +8,9 @@ assistant design 2026-12-19 §7 and §8; docs/atlas-map-assistant.md).
 The owner runs this with their own login (docs/repo-gcloud-auth.md). In order, it sets up:
 
 1. the APIs the service needs, enabling only the missing ones;
-2. the service account ``atlas-chat``, holding ``roles/aiplatform.user`` on the project and no other
-   project-wide role (another one stops the run: needs-human-decision);
+2. the service account ``atlas-chat``, holding ``roles/aiplatform.user`` and the read-only
+   ``roles/monitoring.viewer`` on the project and no other project-wide role (another one stops the
+   run: needs-human-decision);
 3. the secret ``atlas-chat-session-secret``, created once from 48 random bytes (base64url) piped to
    gcloud on stdin, never printed, never read back and never rotated here; ``atlas-chat`` gets
    ``roles/secretmanager.secretAccessor`` on that secret only;
@@ -29,8 +30,9 @@ The owner runs this with their own login (docs/repo-gcloud-auth.md). In order, i
 
 It ends by printing the service URL. Idempotent: every step reads the current state and changes only
 what differs. Dry-run is the default and prints every command; reads report "absent". ``--apply``
-runs them. The project id comes from ``--project`` or ``$GENOMEOS_GCP_PROJECT`` and is never stored
-in git. Every command goes through scripts/gcloud_repo.py.
+runs them. The assistant has its own project (design decision 2), so the id comes from
+``--project`` or ``$ATLAS_CHAT_GCP_PROJECT`` — never from the Atlas web project's own variable —
+and is never stored in git. Every command goes through scripts/gcloud_repo.py.
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ from scripts.atlas_web_gcloud import WRAPPER, Gcloud, GcloudError, GcloudResult 
 REGION = "us-east1"
 APIS = (
     "aiplatform.googleapis.com",
+    "monitoring.googleapis.com",
     "run.googleapis.com",
     "secretmanager.googleapis.com",
     "cloudbuild.googleapis.com",
@@ -65,7 +68,9 @@ APIS = (
 )
 SERVICE = "atlas-chat"
 SERVICE_ACCOUNT_ID = "atlas-chat"
-PROJECT_ROLE = "roles/aiplatform.user"
+#: ``monitoring.viewer`` is read-only and is only how a restarted instance seeds the day's spend
+#: from ``publisher/online_serving/token_count`` (design §7.7, genomeos/chat/monitoring.py).
+PROJECT_ROLES = ("roles/aiplatform.user", "roles/monitoring.viewer")
 SECRET = "atlas-chat-session-secret"
 SECRET_ROLE = "roles/secretmanager.secretAccessor"
 #: Decoded length of the session-signing key; the app requires at least 32 bytes.
@@ -75,8 +80,9 @@ IMAGE_NAME = "atlas-chat"
 LABEL_KEY = "genomeos-purpose"
 LABEL_VALUE = "atlas-chat"
 SOURCE_LABEL = "genomeos-source"
-#: The model the app defaults to (genomeos/chat/provider.py). GA on the global endpoint (design §5).
-DEFAULT_MODEL = "gemini-3.8-flash"
+#: The model the app defaults to (genomeos/chat/provider.py). GA on the global endpoint (design §5);
+#: the owner chose Flash-Lite on 2026-12-19, which sets the daily budget at 200 calls (§7.3).
+DEFAULT_MODEL = "gemini-3.1-flash-lite"
 #: The production site: website/astro.config.mjs ``site`` and Dockerfile.chat's ATLAS_CHAT_ORIGINS.
 PRODUCTION_ORIGIN = "https://genome-os.org"
 # Cloud Run sizing (design §7). The app runs at most two provider calls at once; the rest of its
@@ -266,7 +272,7 @@ def ensure_project_role(gcloud: Gcloud, project: str, member: str, report: list[
         read=["projects", "get-iam-policy", project, "--format=json"],
         add=["projects", "add-iam-policy-binding", project, "--condition=None"],
         member=member,
-        roles=(PROJECT_ROLE,),
+        roles=PROJECT_ROLES,
         label="the project",
         report=report,
         only=True,
@@ -391,6 +397,8 @@ def service_settings(project: str, model: str, account: str, version: str) -> di
             "ATLAS_CHAT_ORIGINS": PRODUCTION_ORIGIN,
             "ATLAS_CHAT_MODEL": model,
             "ATLAS_CHAT_COOKIE_SECURE": "true",
+            # The day's budget seeds from the token metric, so a restart does not reset it (§7.7).
+            "ATLAS_CHAT_BUDGET_SEED": "monitoring",
         },
         "secrets": {"ATLAS_CHAT_SESSION_SECRET": (SECRET, version)},
     }
@@ -599,7 +607,9 @@ def provision(gcloud: ChatGcloud, project: str, model: str, report: list[str]) -
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Provision and deploy the map assistant (atlas-chat).")
-    parser.add_argument("--project", help="GCP project id (default: $GENOMEOS_GCP_PROJECT; never in git)")
+    parser.add_argument(
+        "--project", help="GCP project id for the assistant (default: $ATLAS_CHAT_GCP_PROJECT)"
+    )
     parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Gemini model id (default {DEFAULT_MODEL})")
     parser.add_argument("--apply", action="store_true", help="run the commands; without it, only print them")
     return parser
@@ -607,10 +617,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    project = args.project or os.environ.get("GENOMEOS_GCP_PROJECT")
+    project = args.project or os.environ.get("ATLAS_CHAT_GCP_PROJECT")
     if not project:
         print(
-            "error: pass --project or set GENOMEOS_GCP_PROJECT; project ids are not stored in git",
+            "error: pass --project or set ATLAS_CHAT_GCP_PROJECT; the assistant runs in its own "
+            "project and project ids are not stored in git",
             file=sys.stderr,
         )
         return 2
