@@ -21,6 +21,8 @@ export default defineConfig({
     'site.spec.ts',
     'atlas-mobile.spec.ts',
     'atlas-cross-origin.spec.ts',
+    // /app/compare/: both panels from the baked artifact base (#282, review of #432).
+    'atlas-compare.spec.ts',
     // Physical terrain through a synthetic stand-in for World Terrain (#483).
     'atlas-terrain.spec.ts',
     // The data draped onto the synthetic terrain (#483).

@@ -1,47 +1,16 @@
 ---
+import AtlasPageHead from '../components/AtlasPageHead.astro';
 import AtlasExplorer from '../components/atlas/AtlasExplorer';
 import SiteLayout from '../layouts/SiteLayout.astro';
-import { escapeInlineJson, INLINE_CATALOG_ID } from '../atlas/inline-catalog';
-import { preloadScriptSource } from '../atlas/preload-script';
-import {
-  assertE2eHooks,
-  assertRequestStallOverride,
-  loadPageCatalog,
-} from '../lib/catalog-build';
-import {
-  artifactDataBaseFrom,
-  assertDataBase,
-  dataOrigin,
-} from '../lib/data-url';
 import {
   dataStoreBaseFrom,
   latestDataStoreCatalog,
 } from '../lib/data-store-release';
-import { sitePath } from '../lib/paths';
+import { atlasPageData } from '../lib/atlas-page';
 
-// fast-load design §B.4: site data always same-origin; the artifact base is
-// PUBLIC_ATLAS_DATA_BASE_URL (design 2026-10-07 §C.1.4), or the site base when it is unset.
-const siteDataBase = sitePath('/data/atlas/');
-const artifactDataBase = artifactDataBaseFrom(
-  import.meta.env.PUBLIC_ATLAS_DATA_BASE_URL,
-  siteDataBase,
-);
-// Baked-in bases, read by scripts/check_atlas_web_data.py --production and the test harnesses.
-const dataBasesJson = escapeInlineJson(
-  JSON.stringify({ artifact: artifactDataBase, site: siteDataBase }),
-);
-assertDataBase(siteDataBase);
-// fast-load design §B.6.1: the same strict schema the client uses; a violation fails the build.
-const { json: catalogJson } = loadPageCatalog(process.env.ATLAS_CATALOG_PATH);
-assertRequestStallOverride(
-  process.env.ATLAS_CATALOG_PATH,
-  import.meta.env.PUBLIC_ATLAS_REQUEST_STALL_MS,
-);
-assertE2eHooks(
-  process.env.ATLAS_CATALOG_PATH,
-  import.meta.env.PUBLIC_ATLAS_E2E_HOOKS,
-);
-const preconnect = dataOrigin(artifactDataBase);
+// fast-load design §B.4 and design 2026-10-07 §C.1.4: the bases, inline catalog and build checks
+// that /app/compare/ shares (lib/atlas-page.ts).
+const atlas = atlasPageData();
 // Atlas data platform step 1.13: "Query in your browser" attaches the newest committed release's
 // catalog. A malformed or stray file in the releases directory fails the build; no catalog yet
 // renders no panel. The e2e build reads the fixture release (DATA_STORE_RELEASES_DIR) from the
@@ -61,32 +30,12 @@ const dataStoreCatalog = latestDataStoreCatalog(
   htmlClass="atlas-page"
   viewportFit="cover"
 >
-  <Fragment slot="head">
-    {
-      preconnect && (
-        <link rel="preconnect" href={preconnect} crossorigin="anonymous" />
-      )
-    }
-    <script
-      type="application/json"
-      id={INLINE_CATALOG_ID}
-      data-artifact-data-base={artifactDataBase}
-      is:inline
-      set:html={catalogJson}
-    />
-    <script
-      type="application/json"
-      id="atlas-data-bases"
-      is:inline
-      set:html={dataBasesJson}
-    />
-    <script is:inline set:html={preloadScriptSource()} />
-  </Fragment>
+  <AtlasPageHead slot="head" data={atlas} preload />
   <AtlasExplorer
     client:load
-    artifactDataBase={artifactDataBase}
+    artifactDataBase={atlas.artifactDataBase}
     cesiumToken={import.meta.env.CESIUM_TOKEN ?? ''}
     dataStoreCatalog={dataStoreCatalog}
-    siteDataBase={siteDataBase}
+    siteDataBase={atlas.siteDataBase}
   />
 </SiteLayout>

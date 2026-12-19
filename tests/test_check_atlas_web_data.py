@@ -269,20 +269,40 @@ def test_a_production_build_that_baked_another_base_says_so(
     assert "ran with another PUBLIC_ATLAS_DATA_BASE_URL" in out and "ran without" not in out
 
 
+def test_a_production_build_whose_compare_page_kept_the_site_base_fails(
+    served: Served, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The review of #432: /app/ baked the bucket base while /app/compare/ baked "/data/atlas/",
+    # so both comparison panels fetched grids and surfaces that dist/ no longer holds.
+    dist = write_dist(tmp_path / "site", served.base)
+    compare = dist / "app" / "compare" / "index.html"
+    compare.write_text(
+        compare.read_text(encoding="utf-8").replace(json.dumps(served.base), '"/data/atlas/"'),
+        encoding="utf-8",
+    )
+    assert _run(served, tmp_path, "--production", dist=dist) == 1
+    [line] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("FAIL ")]
+    assert line == (
+        f"FAIL dist/app/compare/index.html bakes artifact base '/data/atlas/', not {served.base!r}: "
+        "the production build ran without PUBLIC_ATLAS_DATA_BASE_URL"
+    )
+
+
+@pytest.mark.parametrize("page", gate.ATLAS_PAGES)
 @pytest.mark.parametrize(
     ("edit", "message"),
     [
-        ("delete", "dist/app/index.html is missing"),
-        ("rename", "dist/app/index.html has no #atlas-data-bases element"),
-        ("garble", "dist/app/index.html #atlas-data-bases is not JSON"),
-        ("array", "dist/app/index.html #atlas-data-bases names no artifact base"),
+        ("delete", "is missing"),
+        ("rename", "has no #atlas-data-bases element"),
+        ("garble", "#atlas-data-bases is not JSON"),
+        ("array", "#atlas-data-bases names no artifact base"),
     ],
 )
 def test_a_production_dist_whose_bases_cannot_be_read_is_not_blamed_on_the_variable(
-    served: Served, tmp_path: Path, capsys: pytest.CaptureFixture[str], edit: str, message: str
+    served: Served, tmp_path: Path, capsys: pytest.CaptureFixture[str], edit: str, message: str, page: str
 ) -> None:
     dist = write_dist(tmp_path / "site", served.base)
-    index = dist / "app" / "index.html"
+    index = dist / page
     html = index.read_text(encoding="utf-8")
     bases = json.dumps({"artifact": served.base, "site": "/data/atlas/"})
     assert bases in html  # write_dist's encoding, which the edits below rely on
@@ -297,7 +317,7 @@ def test_a_production_dist_whose_bases_cannot_be_read_is_not_blamed_on_the_varia
         index.write_text(edited, encoding="utf-8")
     assert _run(served, tmp_path, "--production", dist=dist) == 1
     out = capsys.readouterr().out
-    assert f"FAIL {message}" in out
+    assert f"FAIL dist/{page} {message}" in out
     assert "PUBLIC_ATLAS_DATA_BASE_URL" not in out and "inlines a catalog" not in out
 
 
@@ -309,7 +329,9 @@ def test_a_production_build_that_inlines_another_catalog_fails(
     other = {**staged_catalog(), "artifacts": []}
     dist = write_dist(tmp_path / "other-catalog", served.base, catalog=other)
     assert _run(served, tmp_path, "--production", dist=dist) == 1
-    assert "inlines a catalog that differs from --catalog" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    for page in gate.ATLAS_PAGES:
+        assert f"dist/{page} inlines a catalog that differs from --catalog" in out
     assert _run(served, tmp_path, dist=dist) == 0  # only the production build job checks it
 
 

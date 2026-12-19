@@ -12,8 +12,10 @@ the declared decoded size where one is declared. It never compares ``Content-Len
 bytes: GCS reports the stored gzip size. It GETs, gunzips and sha256-checks the default artifact's
 grid, render tier and observations, and checks that every site-base key (Natural Earth context and
 external caches) exists in ``dist/``. ``--production`` (the Pages ``build`` job) also requires
-``dist/app/index.html`` to bake exactly ``--base`` and to inline exactly ``--catalog``: the browser
-fetches the inlined catalog's keys, so checking any other catalog proves nothing about the build.
+every page that mounts the Atlas (``ATLAS_PAGES``: ``/app/`` and ``/app/compare/``) to bake exactly
+``--base`` and to inline exactly ``--catalog``: the browser fetches the inlined catalog's keys, so
+checking any other catalog proves nothing about the build, and one page left on the site base would
+fetch objects ``dist/`` no longer holds.
 
 A base on a Google storage host must be exactly the edge base
 ``https://storage.googleapis.com/<bucket>/atlas/web/`` (§C.2), so the objects served and the metadata
@@ -77,6 +79,9 @@ _DATA_BASES = re.compile(r'<script[^>]*\bid="atlas-data-bases"[^>]*>([^<]*)</scr
 # The build escapes every `<` in the inline catalog (escapeInlineJson), so `[^<]*` spans all of it.
 _INLINE_CATALOG = re.compile(r'<script[^>]*\bid="atlas-catalog"[^>]*>([^<]*)</script>')
 _OPENER = urllib.request.build_opener()
+# Every built page that mounts the Atlas, relative to dist/; website/src/lib/atlas-page.ts bakes the
+# bases and inline catalog into each.
+ATLAS_PAGES = ("app/index.html", "app/compare/index.html")
 
 
 @dataclass(frozen=True)
@@ -225,57 +230,62 @@ def check_site(dist: Path, objects: Sequence[SiteObject]) -> list[str]:
     return problems
 
 
-def _inline_json(html: str, pattern: re.Pattern[str], element: str) -> tuple[Any, str | None]:
-    """The JSON in dist/app/index.html's ``<script id="{element}">``, or why it cannot be read."""
+def _inline_json(html: str, page: str, pattern: re.Pattern[str], element: str) -> tuple[Any, str | None]:
+    """The JSON in dist/``page``'s ``<script id="{element}">``, or why it cannot be read."""
     match = pattern.search(html)
     if match is None:
-        return None, f"dist/app/index.html has no #{element} element, so the gate cannot read it"
+        return None, f"dist/{page} has no #{element} element, so the gate cannot read it"
     try:
         return json.loads(match.group(1)), None
     except ValueError as error:
-        return None, f"dist/app/index.html #{element} is not JSON ({error})"
+        return None, f"dist/{page} #{element} is not JSON ({error})"
 
 
-def _baked_base_problem(html: str, base: str) -> str | None:
-    bases, problem = _inline_json(html, _DATA_BASES, "atlas-data-bases")
+def _baked_base_problem(html: str, page: str, base: str) -> str | None:
+    bases, problem = _inline_json(html, page, _DATA_BASES, "atlas-data-bases")
     if problem is not None:
         return problem
     baked = bases.get("artifact") if isinstance(bases, dict) else None
     if not isinstance(baked, str):
-        return f"dist/app/index.html #atlas-data-bases names no artifact base ({bases!r})"
+        return f"dist/{page} #atlas-data-bases names no artifact base ({bases!r})"
     if baked == base:
         return None
     # An unset variable falls back to the same-origin site base, which is relative (§C.1.4).
     ran = "with another" if urlsplit(baked).netloc else "without"
     return (
-        f"dist/app/index.html bakes artifact base {baked!r}, not {base!r}: the production build ran "
+        f"dist/{page} bakes artifact base {baked!r}, not {base!r}: the production build ran "
         f"{ran} PUBLIC_ATLAS_DATA_BASE_URL"
     )
 
 
-def _inlined_catalog_problem(html: str, catalog: Mapping[str, Any]) -> str | None:
-    inline, problem = _inline_json(html, _INLINE_CATALOG, "atlas-catalog")
+def _inlined_catalog_problem(html: str, page: str, catalog: Mapping[str, Any]) -> str | None:
+    inline, problem = _inline_json(html, page, _INLINE_CATALOG, "atlas-catalog")
     if problem is not None:
         return problem
     if inline != catalog:
         return (
-            "dist/app/index.html inlines a catalog that differs from --catalog: the browser fetches "
+            f"dist/{page} inlines a catalog that differs from --catalog: the browser fetches "
             "the inlined catalog's keys, so build with ATLAS_CATALOG_PATH set to the checked catalog"
         )
     return None
 
 
-def check_production(dist: Path, base: str, catalog: Mapping[str, Any]) -> list[str]:
-    """``--production``: dist/app/index.html bakes exactly ``base`` and inlines exactly ``catalog``."""
-    path = dist / "app" / "index.html"
+def _page_problems(dist: Path, page: str, base: str, catalog: Mapping[str, Any]) -> list[str]:
+    path = dist / page
     try:
         html = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return [f"dist/app/index.html is missing ({path}): pass the production build's dist as --dist"]
+        return [f"dist/{page} is missing ({path}): pass the production build's dist as --dist"]
     except (OSError, ValueError) as error:  # ValueError: not UTF-8
-        return [f"dist/app/index.html cannot be read ({error!r})"]
-    found = (_baked_base_problem(html, base), _inlined_catalog_problem(html, catalog))
+        return [f"dist/{page} cannot be read ({error!r})"]
+    found = (_baked_base_problem(html, page, base), _inlined_catalog_problem(html, page, catalog))
     return [problem for problem in found if problem is not None]
+
+
+def check_production(dist: Path, base: str, catalog: Mapping[str, Any]) -> list[str]:
+    """``--production``: every page in ``ATLAS_PAGES`` bakes exactly ``base`` and inlines exactly
+    ``catalog``."""
+    return [problem for page in ATLAS_PAGES for problem in _page_problems(dist, page, base, catalog)]
 
 
 def _valid_port(parts: SplitResult) -> bool:
@@ -365,7 +375,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--production",
         action="store_true",
-        help="also require dist to bake --base and to inline exactly --catalog (build job)",
+        help="also require every Atlas page in dist to bake --base and inline exactly --catalog (build job)",
     )
     parser.add_argument("--api-root", default=JSON_API_ROOT, help=argparse.SUPPRESS)
     return parser

@@ -12,6 +12,9 @@ const repositoryRoot = path.resolve(websiteRoot, '..');
 const read = (relative: string): string =>
   readFileSync(path.join(repositoryRoot, relative), 'utf8');
 const appPage = read('website/src/pages/app.astro');
+const comparePage = read('website/src/pages/app/compare.astro');
+const pageHelper = read('website/src/lib/atlas-page.ts');
+const pageHead = read('website/src/components/AtlasPageHead.astro');
 const environmentExample = read('.env.example');
 const buildSetup = read('website/tests/setup/build.ts');
 const pagesWorkflow = read('.github/workflows/pages.yml');
@@ -47,15 +50,17 @@ function dataBasesIn(html: string): { artifact: string; site: string } {
   return JSON.parse(match![1]!) as { artifact: string; site: string };
 }
 
-/** The AtlasExplorer island's `props` attribute, HTML-unescaped and parsed. */
-function explorerIslandProps(html: string): Record<string, unknown> {
-  const island =
-    /<astro-island[^>]*component-url="[^"]*AtlasExplorer[^"]*"[^>]*>/.exec(
-      html,
-    );
-  expect(island, 'AtlasExplorer island').not.toBeNull();
+/** An Atlas island's `props` attribute, HTML-unescaped and parsed. */
+function islandProps(
+  html: string,
+  component: 'AtlasComparison' | 'AtlasExplorer',
+): Record<string, unknown> {
+  const island = new RegExp(
+    `<astro-island[^>]*component-url="[^"]*${component}[^"]*"[^>]*>`,
+  ).exec(html);
+  expect(island, `${component} island`).not.toBeNull();
   const props = /\sprops="([^"]*)"/.exec(island![0]);
-  expect(props, 'AtlasExplorer island props').not.toBeNull();
+  expect(props, `${component} island props`).not.toBeNull();
   return JSON.parse(
     props![1]!
       .replaceAll('&quot;', '"')
@@ -75,7 +80,8 @@ function job(name: string): string {
   return next < 0 ? rest : rest.slice(0, next);
 }
 
-function astroBuild(base: string): string {
+/** The built `/app/` and `/app/compare/` pages. */
+function astroBuild(base: string): { app: string; compare: string } {
   const outDir = mkdtempSync(path.join(tmpdir(), 'atlas-base-'));
   const environment: NodeJS.ProcessEnv = {
     ...process.env,
@@ -98,7 +104,13 @@ function astroBuild(base: string): string {
       ['build'],
       { cwd: websiteRoot, env: environment, stdio: 'pipe' },
     );
-    return readFileSync(path.join(outDir, 'app', 'index.html'), 'utf8');
+    return {
+      app: readFileSync(path.join(outDir, 'app', 'index.html'), 'utf8'),
+      compare: readFileSync(
+        path.join(outDir, 'app', 'compare', 'index.html'),
+        'utf8',
+      ),
+    };
   } finally {
     rmSync(outDir, { force: true, recursive: true });
   }
@@ -106,25 +118,26 @@ function astroBuild(base: string): string {
 
 describe('Atlas artifact data base wiring', () => {
   it('reads PUBLIC_ATLAS_DATA_BASE_URL only at the build boundary', () => {
-    // app.astro's frontmatter is the one reader, and it reads the variable once, straight into
+    // lib/atlas-page.ts is the one reader, and it reads the variable once, straight into
     // artifactDataBaseFrom. Vite inlines PUBLIC_* reads into client bundles too, so a read
     // anywhere else would ship an unvalidated base; client code gets the validated base from
-    // the AtlasExplorer props and #atlas-data-bases instead. data-url.ts names the variable
-    // only in the resolver's docs and errors, and reads no env at all.
+    // the island props and #atlas-data-bases instead. data-url.ts names the variable only in
+    // the resolver's docs and errors, and reads no env at all.
     expect(sourceFilesNamingTheVariable()).toEqual([
+      'lib/atlas-page.ts',
       'lib/data-url.ts',
-      'pages/app.astro',
     ]);
-    expect(appPage.match(ENV_READ)).toEqual([
+    expect(pageHelper.match(ENV_READ)).toEqual([
       'import.meta.env.PUBLIC_ATLAS_DATA_BASE_URL',
     ]);
-    expect(appPage).toMatch(
+    expect(pageHelper).toMatch(
       /artifactDataBaseFrom\(\s*import\.meta\.env\.PUBLIC_ATLAS_DATA_BASE_URL,\s*siteDataBase,?\s*\)/,
     );
     expect(read('website/src/lib/data-url.ts')).not.toMatch(
       /\b(?:import\.meta|process)\.env\b/,
     );
-    expect(appPage).toContain('id="atlas-data-bases"');
+    expect(pageHelper).toContain("ATLAS_DATA_BASES_ID = 'atlas-data-bases'");
+    expect(pageHead).toContain('id={ATLAS_DATA_BASES_ID}');
     expect(environmentExample).toMatch(/^PUBLIC_ATLAS_DATA_BASE_URL=$/m);
     expect(buildSetup).toContain("PUBLIC_ATLAS_DATA_BASE_URL: ''");
     expect(`${appPage}\n${environmentExample}\n${buildSetup}`).not.toMatch(
@@ -133,11 +146,35 @@ describe('Atlas artifact data base wiring', () => {
   });
 
   it('escapes the bases element with the shared inline-JSON escape', () => {
-    expect(appPage).toMatch(
-      /const dataBasesJson = escapeInlineJson\(\s*JSON\.stringify\(/,
+    expect(pageHelper).toMatch(
+      /dataBasesJson: escapeInlineJson\(\s*JSON\.stringify\(/,
     );
-    // No hand-rolled copy of escapeInlineJson's "<" rule in the page.
-    expect(appPage).not.toContain('\\u003c');
+    // No hand-rolled copy of escapeInlineJson's "<" rule in the helper or a page.
+    for (const source of [pageHelper, pageHead, appPage, comparePage])
+      expect(source).not.toContain('\\u003c');
+  });
+
+  // The review of #432: /app/compare/ once set its own bases and baked the site base, so in
+  // production both panels fetched grids and surfaces that dist/ no longer holds.
+  it('gives every Atlas page its bases from the one helper', () => {
+    for (const page of [appPage, comparePage]) {
+      expect(page).toMatch(/const atlas = atlasPageData\(\);/);
+      expect(page).toMatch(/<AtlasPageHead slot="head" data=\{atlas\}/);
+      expect(page).toContain('artifactDataBase={atlas.artifactDataBase}');
+      expect(page).toContain('siteDataBase={atlas.siteDataBase}');
+      expect(page).not.toMatch(/sitePath\(\s*['"]\/data\/atlas\/['"]/);
+      expect(page).not.toMatch(
+        /\b(?:import\.meta|process)\.env\.(?!CESIUM_TOKEN)/,
+      );
+    }
+    // The helper runs every build-flag check, so neither page can skip one.
+    for (const check of [
+      'assertDataBase(siteDataBase)',
+      'loadPageCatalog(process.env.ATLAS_CATALOG_PATH)',
+      'assertRequestStallOverride(',
+      'assertE2eHooks(',
+    ])
+      expect(pageHelper).toContain(check);
   });
 
   it('builds the browser contracts against the cross-origin fixture data', () => {
@@ -184,19 +221,27 @@ describe('artifactDataBaseFrom', () => {
 
 describe('production-shaped builds', () => {
   it('bake an absolute artifact base while site data stays same-origin', () => {
-    const html = astroBuild(BUCKET_BASE);
-    expect(dataBasesIn(html)).toEqual({
-      artifact: BUCKET_BASE,
-      site: '/data/atlas/',
-    });
-    // The head script's preloads read the same base from the inline catalog element.
-    expect(html).toContain(`data-artifact-data-base="${BUCKET_BASE}"`);
-    // Astro serialises each island prop as [type, value]; type 0 is a plain JSON value. Pin both
-    // bases by name so swapped props fail.
-    expect(explorerIslandProps(html)).toMatchObject({
-      artifactDataBase: [0, BUCKET_BASE],
-      siteDataBase: [0, '/data/atlas/'],
-    });
+    const { app, compare } = astroBuild(BUCKET_BASE);
+    for (const [html, island] of [
+      [app, 'AtlasExplorer'],
+      [compare, 'AtlasComparison'],
+    ] as const) {
+      expect(dataBasesIn(html)).toEqual({
+        artifact: BUCKET_BASE,
+        site: '/data/atlas/',
+      });
+      // The provider (and /app/'s head script) read the same base from the inline catalog element.
+      expect(html).toContain(`data-artifact-data-base="${BUCKET_BASE}"`);
+      expect(html).toContain(
+        `<link rel="preconnect" href="https://storage.googleapis.com" crossorigin="anonymous">`,
+      );
+      // Astro serialises each island prop as [type, value]; type 0 is a plain JSON value. Pin
+      // both bases by name so swapped props fail.
+      expect(islandProps(html, island)).toMatchObject({
+        artifactDataBase: [0, BUCKET_BASE],
+        siteDataBase: [0, '/data/atlas/'],
+      });
+    }
   }, 240_000);
 
   it('fail loudly on a base without its trailing slash', () => {

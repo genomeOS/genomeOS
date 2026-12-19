@@ -128,12 +128,13 @@ describe('React stays in the Atlas app (ruling 44)', () => {
   const name = (file: string) =>
     path.basename(file).replace(/\.[\w-]+\.js$/, '');
 
+  // AtlasComparison is the /app/compare/ island: two AtlasExplorers, so part of the Atlas app.
   it('only the Atlas chunks hold react-dom', () => {
     const react = chunks.filter((file) => read(file).includes('react-dom'));
     expect(react.length).toBeGreaterThan(0);
     for (const file of react)
       expect(
-        ['AtlasExplorer', 'atlas-scene', 'cesium', 'client'],
+        ['AtlasComparison', 'AtlasExplorer', 'atlas-scene', 'cesium', 'client'],
         file,
       ).toContain(name(file));
   });

@@ -1,11 +1,12 @@
 /** Reviewed gnomAD and dbSNP evidence panel for Atlas design §11. */
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { ArtifactRef, ExternalInfo } from '../../atlas/contracts';
 import { downloadExternalInfo } from '../../atlas/external-info';
 import { AlphagenomeEvidence } from './AlphagenomeEvidence';
+import { AtlasScope, atlasPortalTarget } from './AtlasScope';
 import { GnomadEvidence } from './GnomadEvidence';
 import { useEscapeLayer } from './useEscapeStack';
 import {
@@ -229,6 +230,7 @@ function ExternalDetails({
 }
 
 export function ExternalInfoPanel({ artifact, load }: ExternalInfoPanelProps) {
+  const scope = useContext(AtlasScope);
   const [source, setSource] = useState<ExternalSource | null>(null);
   const [info, setInfo] = useState<ExternalInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -239,8 +241,8 @@ export function ExternalInfoPanel({ artifact, load }: ExternalInfoPanelProps) {
   const activeRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setPortalTarget(document.querySelector('[data-atlas-external-slot]'));
-  }, []);
+    setPortalTarget(atlasPortalTarget(scope, '[data-atlas-external-slot]'));
+  }, [scope]);
 
   useEffect(() => {
     activeRequest.current?.abort();
