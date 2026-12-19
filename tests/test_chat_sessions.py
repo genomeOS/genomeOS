@@ -11,6 +11,7 @@ import pytest
 from genomeos.chat.api import create_app
 from genomeos.chat.catalog import PublishedCatalog
 from genomeos.chat.contracts import Proposal
+from genomeos.chat.provider import Decision
 from genomeos.chat.sessions import SESSION_LIFETIME_SECONDS, BrowserSessions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,16 +23,18 @@ class RecordingSelector:
     def __init__(self):
         self.questions = []
 
-    async def select(self, body, metadata):
+    async def select(self, body, metadata, *, safety_identifier=None):
         await asyncio.sleep(0)
         self.questions.append((body.message, list(body.previous_questions)))
-        return Proposal(
-            operation="view",
-            artifact_ids=[body.current_id],
-            topic="measurement",
-            metric="post_mean",
-            layers=["observations", "support"],
-            region="current",
+        return Decision(
+            Proposal(
+                operation="view",
+                artifact_ids=[body.current_id],
+                topic="measurement",
+                metric="post_mean",
+                layers=["observations", "support"],
+                region="current",
+            )
         )
 
 
@@ -146,10 +149,13 @@ def test_sessions_have_separate_budgets_on_the_same_ip():
         async with client(app) as alice, client(app) as bob:
             await bootstrap(alice)
             await bootstrap(bob)
-            for _ in range(6):
+            # Design §7.2: three calls a minute each, inside four a minute for the whole service.
+            for _ in range(3):
                 assert (await alice.post("/v1/atlas/chat", json=body)).status_code == 200
             assert (await alice.post("/v1/atlas/chat", json=body)).status_code == 429
             assert (await bob.post("/v1/atlas/chat", json=body)).status_code == 200
+            # The fourth call spends the service's minute; both sessions then wait.
+            assert (await bob.post("/v1/atlas/chat", json=body)).status_code == 429
 
     asyncio.run(check())
 
@@ -207,3 +213,23 @@ def test_signing_key_is_explicit_shared_and_insecure_cookies_are_loopback_only()
         create_app(catalog, selector, [ORIGIN], session_secret=TEST_SECRET, session_secure=False)
     with pytest.raises(ValueError):
         create_app(catalog, selector, ["*"], session_secret=TEST_SECRET)
+
+
+def test_the_signing_secret_must_decode_from_base64url_to_32_random_bytes():
+    """``ATLAS_CHAT_SESSION_SECRET`` is unpadded base64url; the script writes 48 random bytes."""
+    import base64
+    import secrets as randomness
+
+    from genomeos.chat.sessions import decode_secret
+
+    good = base64.urlsafe_b64encode(randomness.token_bytes(48)).rstrip(b"=").decode()
+    assert len(decode_secret(good)) == 48
+    for refused in [
+        "a" * 32,  # base64url, but only 24 bytes of key
+        base64.urlsafe_b64encode(randomness.token_bytes(46)).decode(),  # padded with "="
+        base64.b64encode(b"\xff" * 48).decode().replace("=", ""),  # standard base64, not base64url
+        "not a secret at all",
+        "",
+    ]:
+        with pytest.raises(ValueError):
+            decode_secret(refused)

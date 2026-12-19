@@ -10,6 +10,8 @@ never seeded by the scientific random-number generator. No database or file acce
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import re
@@ -19,7 +21,28 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 SESSION_LIFETIME_SECONDS = 24 * 60 * 60
+#: The signing key's least acceptable length in decoded bytes (map assistant design §10 item 7).
+MIN_SECRET_BYTES = 32
 COOKIE_PATTERN = re.compile(r"v1\.([a-f0-9]{64})\.([0-9]{1,12})\.([a-f0-9]{64})")
+
+
+def decode_secret(value: str) -> bytes:
+    """``ATLAS_CHAT_SESSION_SECRET`` as bytes: unpadded base64url of at least 32 random bytes.
+
+    Requiring an encoding, rather than any 32 characters, is what makes the length a statement
+    about entropy: ``"a" * 32`` is 32 characters but only 24 decoded bytes of a key with none.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", value or ""):
+        raise ValueError("The chat session signing secret must be unpadded base64url")
+    try:
+        decoded = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (binascii.Error, ValueError) as error:
+        raise ValueError("The chat session signing secret must be unpadded base64url") from error
+    if len(decoded) < MIN_SECRET_BYTES:
+        raise ValueError(
+            f"The chat session signing secret must decode to at least {MIN_SECRET_BYTES} bytes"
+        )
+    return decoded
 
 
 @dataclass(frozen=True, repr=False)

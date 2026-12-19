@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+#: The question and its history together, in UTF-8 bytes, sent unescaped (design §7.1). The model
+#: reads at most one token per byte, so this bounds the billable input a visitor can choose.
+MAX_QUESTION_BYTES = 4_000
 
 
 class Contract(BaseModel):
@@ -23,6 +27,15 @@ class ChatRequest(Contract):
     current_version: str = Field(min_length=1, max_length=200)
     # Plain user text only: clients cannot supply privileged model roles.
     previous_questions: list[str] = Field(default_factory=list, max_length=4)
+
+    @model_validator(mode="after")
+    def _within_the_question_budget(self) -> ChatRequest:
+        asked = [self.message, *self.previous_questions]
+        if sum(len(question.encode()) for question in asked) > MAX_QUESTION_BYTES:
+            raise ValueError(
+                f"The question and its history must be at most {MAX_QUESTION_BYTES:,} bytes of UTF-8"
+            )
+        return self
 
 
 class Proposal(Contract):

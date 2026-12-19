@@ -12,6 +12,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+#: What the model may read about each map: its id, label and search aliases, and nothing else
+#: (design §7.1, §10 item 1). The whole list is bounded so a growing catalog cannot grow the bill.
+PROMPT_FIELDS = ("id", "label", "aliases")
+MAX_PROMPT_BYTES = 8 * 1024
+
 
 class PublishedCatalog:
     def __init__(self, catalog: dict[str, Any], allowlist: dict[str, Any]) -> None:
@@ -36,6 +41,11 @@ class PublishedCatalog:
             raise ValueError("Publication catalog must contain 1–100 maps")
         encoded = json.dumps(catalog, sort_keys=True, separators=(",", ":")).encode()
         self.revision = hashlib.sha256(encoded).hexdigest()
+        sent = len(json.dumps(self.prompt_metadata(), ensure_ascii=False, separators=(",", ":")).encode())
+        if sent > MAX_PROMPT_BYTES:
+            raise ValueError(
+                f"The catalog sent to the model is {sent} bytes, over the 8 KB bound (design §7.1)"
+            )
 
     @classmethod
     def load(cls, catalog_path: Path, allowlist_path: Path) -> PublishedCatalog:
@@ -50,6 +60,13 @@ class PublishedCatalog:
     @staticmethod
     def version(entry: dict[str, Any]) -> str:
         return f"{entry['model_version']}/{entry['data_version']}"
+
+    def prompt_metadata(self) -> list[dict[str, Any]]:
+        """Exactly what the model is sent: no versions, hashes, assumptions or source terms."""
+        return [
+            {"id": entry["id"], "label": entry["label"], "aliases": entry["discovery"]["aliases"]}
+            for entry in self.entries.values()
+        ]
 
     def metadata(self) -> list[dict[str, Any]]:
         fields = (

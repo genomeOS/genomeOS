@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from genomeos.chat.api import create_app
 from genomeos.chat.catalog import PublishedCatalog
 from genomeos.chat.contracts import ChatRequest, Proposal
+from genomeos.chat.provider import Decision
 from genomeos.chat.service import respond
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +33,7 @@ def catalog():
 
 def request(catalog, **changes):
     return ChatRequest(
-        message="Show HbS observations in West Africa",
+        message=changes.pop("message", "Show HbS observations in West Africa"),
         catalog_revision=catalog.revision,
         state_token="immutable-browser-state",
         current_id="hbs-rs334",
@@ -118,13 +119,17 @@ def test_publication_allowlist_is_required():
 
 
 class FakeSelector:
+    model = "fake-selector"
+
     def __init__(self, result=None):
         self.calls = 0
+        self.metadata = []
         self.result = result or proposal()
 
-    async def select(self, body, metadata):
+    async def select(self, body, metadata, *, safety_identifier=None):
         self.calls += 1
-        return self.result
+        self.metadata.append(metadata)
+        return Decision(self.result)
 
 
 def test_http_boundary_no_database_writes_and_budgets(catalog, tmp_path, monkeypatch):
@@ -154,7 +159,8 @@ def test_http_boundary_no_database_writes_and_budgets(catalog, tmp_path, monkeyp
             ).status_code == 409
             assert fake.calls == 0
             assert (await client.post("/v1/atlas/chat", content=b"x" * 24_001)).status_code == 413
-            for _ in range(6):
+            # Design §7.2: three calls a minute for one session, then the limiter refuses.
+            for _ in range(3):
                 assert (await client.post("/v1/atlas/chat", json=body)).status_code == 200
             assert (await client.post("/v1/atlas/chat", json=body)).status_code == 429
             for method in ["put", "patch", "delete"]:
@@ -185,7 +191,7 @@ def test_chat_import_has_no_database_or_science_dependency():
 
 def test_invalid_provider_action_and_provider_failure_are_bounded(catalog):
     class BrokenSelector:
-        async def select(self, *args):
+        async def select(self, *args, **kwargs):
             raise RuntimeError("secret-token-provider-error")
 
     async def check():
@@ -206,3 +212,133 @@ def test_invalid_provider_action_and_provider_failure_are_bounded(catalog):
                 assert "secret-token" not in result.text
 
     asyncio.run(check())
+
+
+def test_only_ids_labels_and_aliases_reach_the_model_under_8_kb(catalog):
+    sent = catalog.prompt_metadata()
+    assert len(sent) == len(catalog.entries)
+    assert {key for entry in sent for key in entry} == {"id", "label", "aliases"}
+    assert len(json.dumps(sent, ensure_ascii=False, separators=(",", ":")).encode()) <= 8192
+    raw = json.loads((ROOT / "website/public/data/atlas/catalog.json").read_text())
+    allowed = json.loads((ROOT / "website/src/atlas/public-artifacts.json").read_text())
+    swollen = copy.deepcopy(raw)
+    swollen["artifacts"][0]["discovery"]["aliases"] = ["alias-" + "x" * 60] * 200
+    with pytest.raises(ValueError, match="8 KB|too large"):
+        PublishedCatalog(swollen, allowed)
+
+
+def test_the_question_and_its_history_are_capped_at_4000_utf8_bytes(catalog):
+    body = request(catalog, previous_questions=["é" * 1000])  # 2,000 bytes of history
+    assert len(body.message.encode()) + 2000 <= 4000
+    request(catalog, message="é" * 2000)  # exactly 4,000 bytes, and 2,000 characters
+    with pytest.raises(ValidationError, match="4,000 bytes"):
+        request(catalog, message="é" * 2000, previous_questions=["x"])
+    with pytest.raises(ValidationError, match="4,000 bytes"):
+        request(catalog, previous_questions=["é" * 1000, "é" * 1000, "x" * 100])
+
+    fake = FakeSelector()
+    app = create_app(catalog, fake, ["https://genome-os.org"], session_secret=TEST_SESSION_SECRET)
+
+    async def check():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="https://genome-os.org",
+            headers={"Origin": "https://genome-os.org"},
+        ) as client:
+            session = (await client.get("/v1/atlas/chat/session")).json()
+            client.headers["X-CSRF-Token"] = session["csrf_token"]
+            oversize = {**request(catalog).model_dump(), "previous_questions": ["é" * 1000] * 3}
+            assert (await client.post("/v1/atlas/chat", json=oversize)).status_code == 422
+            assert fake.calls == 0
+
+    asyncio.run(check())
+
+
+def chat_client(app):
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://genome-os.org",
+        headers={"Origin": "https://genome-os.org"},
+    )
+
+
+def test_the_limiter_reads_the_rightmost_forwarded_hop_not_the_clients_own(catalog):
+    """Cloud Run appends its own hop on the right; everything left of it is visitor-supplied."""
+    from genomeos.chat.limits import CallLimits
+
+    fake = FakeSelector()
+    app = create_app(
+        catalog,
+        fake,
+        ["https://genome-os.org"],
+        session_secret=TEST_SESSION_SECRET,
+        limits=CallLimits(per_day_address=1, per_minute_session=100, per_minute=100),
+    )
+
+    async def check():
+        async with chat_client(app) as client:
+            session = (await client.get("/v1/atlas/chat/session")).json()
+            client.headers["X-CSRF-Token"] = session["csrf_token"]
+            body = request(catalog).model_dump()
+            spoofed = {"X-Forwarded-For": "10.1.1.1, 203.0.113.9"}
+            assert (await client.post("/v1/atlas/chat", json=body, headers=spoofed)).status_code == 200
+            # A different forged leftmost entry does not buy another address's budget.
+            other = {"X-Forwarded-For": "10.2.2.2, 203.0.113.9"}
+            assert (await client.post("/v1/atlas/chat", json=body, headers=other)).status_code == 429
+            # A genuinely different front-end hop does.
+            fresh = {"X-Forwarded-For": "10.1.1.1, 198.51.100.5"}
+            assert (await client.post("/v1/atlas/chat", json=body, headers=fresh)).status_code == 200
+
+    asyncio.run(check())
+
+
+def test_one_json_log_line_a_request_carries_counts_and_no_content(catalog, caplog):
+    from genomeos.chat.provider import Decision, TokenUsage
+
+    class CountingSelector:
+        model = "gemini-3.1-flash-lite"
+
+        def __init__(self):
+            self.labels = []
+
+        async def select(self, body, metadata, *, safety_identifier=None):
+            self.labels.append(safety_identifier)
+            return Decision(proposal(), TokenUsage(prompt=2840, output=120, thinking=180))
+
+    selector = CountingSelector()
+    app = create_app(catalog, selector, ["https://genome-os.org"], session_secret=TEST_SESSION_SECRET)
+
+    async def check():
+        async with chat_client(app) as client:
+            session = (await client.get("/v1/atlas/chat/session")).json()
+            client.headers["X-CSRF-Token"] = session["csrf_token"]
+            body = {**request(catalog).model_dump(), "message": "Show HbS in West Africa please"}
+            assert (await client.post("/v1/atlas/chat", json=body)).status_code == 200
+            return session
+
+    with caplog.at_level("INFO", logger="genomeos.chat"):
+        session = asyncio.run(check())
+    lines = [json.loads(record.getMessage()) for record in caplog.records]
+    assert len(lines) == 1
+    line = lines[0]
+    assert line["event"] == "chat_request"
+    assert (line["status"], line["model"], line["decision"]) == (200, "gemini-3.1-flash-lite", "served")
+    assert (line["prompt_tokens"], line["output_tokens"], line["thinking_tokens"]) == (2840, 120, 180)
+    assert isinstance(line["latency_ms"], int)
+    assert set(line) == {
+        "event",
+        "status",
+        "latency_ms",
+        "model",
+        "decision",
+        "prompt_tokens",
+        "output_tokens",
+        "thinking_tokens",
+        "spent_today",
+    }
+    rendered = json.dumps(lines)
+    assert "West Africa" not in rendered and "hbs-rs334" not in rendered
+    assert session["session_id"] not in rendered and "testclient" not in rendered
+    # The safety label is a truncated hash: the session id cannot be read back out of it.
+    assert selector.labels and session["session_id"] not in selector.labels[0]
+    assert len(selector.labels[0]) == 16
