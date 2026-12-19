@@ -1,14 +1,12 @@
 /** Reviewed gnomAD and dbSNP evidence panel for Atlas design §11. */
 
-import { useContext } from 'react';
-import { AtlasScope, atlasPortalTarget } from './AtlasScope';
-
-import { useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { ArtifactRef, ExternalInfo } from '../../atlas/contracts';
 import { downloadExternalInfo } from '../../atlas/external-info';
 import { AlphagenomeEvidence } from './AlphagenomeEvidence';
+import { AtlasScope, atlasPortalTarget } from './AtlasScope';
 import { GnomadEvidence } from './GnomadEvidence';
 import { useEscapeLayer } from './useEscapeStack';
 import {
