@@ -1,0 +1,41 @@
+---
+/**
+ * The head elements of every page that mounts the Atlas (fast-load design §B.6.1): the preconnect
+ * for a cross-origin artifact base, the inline catalog, `#atlas-data-bases` and, where the URL
+ * names one dataset, the head script that preloads it. `data` comes from `atlasPageData()`.
+ */
+import { INLINE_CATALOG_ID } from '../atlas/inline-catalog';
+import { preloadScriptSource } from '../atlas/preload-script';
+import { ATLAS_DATA_BASES_ID, type AtlasPageData } from '../lib/atlas-page';
+
+interface Props {
+  data: AtlasPageData;
+  /**
+   * Preload the URL's `?entity=` (or the default) artifact. Only `/app/` opens one dataset from
+   * its URL; `/app/compare/` loads nothing until both maps are chosen.
+   */
+  preload: boolean;
+}
+
+const { data, preload } = Astro.props;
+---
+
+{
+  data.preconnect && (
+    <link rel="preconnect" href={data.preconnect} crossorigin="anonymous" />
+  )
+}
+<script
+  type="application/json"
+  id={INLINE_CATALOG_ID}
+  data-artifact-data-base={data.artifactDataBase}
+  is:inline
+  set:html={data.catalogJson}
+/>
+<script
+  type="application/json"
+  id={ATLAS_DATA_BASES_ID}
+  is:inline
+  set:html={data.dataBasesJson}
+/>
+{preload && <script is:inline set:html={preloadScriptSource()} />}
