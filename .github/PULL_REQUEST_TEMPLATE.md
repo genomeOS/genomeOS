@@ -29,6 +29,7 @@ Paste the result, not a tick. `passed` alone is not evidence; a count or the fai
 - [ ] `python scripts/freeze_contract.py --check`
 - [ ] `python scripts/check_module_size.py`
 - [ ] `python scripts/check_private_files.py`
+- [ ] `python scripts/check_commercial_use.py`
 - [ ] `python scripts/smoke.py`
 - [ ] `pytest` — full suite
 - [ ] Focused tests for the touched behaviour:
@@ -83,6 +84,26 @@ committed in this PR. CI fails if it is stale.
      Review figures obey the same invariants as the product: never draw a fitted surface and
      measured observations as one layer, always show where there is no data rather than leaving it
      blank, and check the colour ramp reads low-to-high without the legend. -->
+
+## For website figure changes only
+
+<!-- Any figure on the marketing site or in the docs that draws data, a surface or a mechanism
+     (site redesign spec §6.2; round 2 spec §6.2; #454). Check each box per figure, or delete this
+     section. -->
+
+- [ ] Measured and modeled use different marks and separate legend entries.
+- [ ] No value is drawn where support is `unknown`.
+- [ ] A 95% range is visible or one interaction away, and in the table.
+- [ ] Observations are counts (AC of AN); zero is an interval.
+- [ ] Display resolution ≤ artifact resolution.
+- [ ] Status words match the Projects status rail; modeled or sample figures carry a plain note and a
+      link to the Atlas (no scare tags); future work is violet dashed.
+- [ ] Numbers come from pinned data (provenance in the footnote) or are tagged "Example".
+- [ ] Counts about a place are stated in people tested (AN/2 where the locus is autosomal); no
+      carrier count is derived from AC without genotype counts.
+- [ ] People drawn in a data figure are micro astronauts; ancestry is never drawn as skin colour.
+- [ ] No status colour or gold inside a data ramp.
+- [ ] The reduced-motion state is the most informative state.
 
 ## Scope
 

@@ -1,28 +1,45 @@
 """Immutable per-cell surface artifacts (design §5, §6).
 
-Two properties carry the design's weight and are tested directly: an artifact **cannot be
-silently overwritten**, and the **support mask travels with the numbers**. Everything else about
-the format is convenience; those two are what make a published surface citable and honest.
+Three properties carry the design's weight and are tested directly: an artifact **cannot be
+silently overwritten**, the **support mask travels with the numbers**, and the **fit's input
+travels with its output** (#45). Everything else about the format is convenience; those three are
+what make a published surface citable, honest and checkable.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from genomeos.observations.schema import OBSERVATIONS_SCHEMA
+from genomeos.observations.sources import afnd_carriers
 from genomeos.surfaces.artifacts import (
     ARTIFACT_COLUMNS,
     ARTIFACT_FORMAT,
+    SAMPLING_BUDGET_FIELDS,
     ArtifactManifest,
+    SamplingBudget,
     cell_table,
     publish,
     read,
+    read_observations,
+    sampling_budget,
+)
+from genomeos.surfaces.fit_input import (
+    OBSERVATIONS_FILE,
+    observations_record,
+    serialize_observations,
 )
 from genomeos.surfaces.prior import PRIOR_DRAWS, PRIOR_NORMALIZATION
+from tests.observation_fixtures import kir_fit_rows, observation_rows
+
+HBS = "chr11-5227002-T-A"
 
 
 def _frame(n: int = 5, variant_id: str = "chr11-5227002-T-A") -> pd.DataFrame:
@@ -51,7 +68,19 @@ def _frame(n: int = 5, variant_id: str = "chr11-5227002-T-A") -> pd.DataFrame:
     )
 
 
-def _manifest(variant_id: str = "chr11-5227002-T-A", model_version: str = "v1") -> ArtifactManifest:
+def _measurement(variant_id: str) -> str:
+    """As the publisher decides it: KIR presence is carrier frequency over individuals (#133)."""
+    return "carrier_frequency" if variant_id.startswith("kir:") else "allele_frequency"
+
+
+def _observations(variant_id: str = HBS) -> pd.DataFrame:
+    """The table the fit consumed: what an artifact publishes beside its cells (#45)."""
+    if _measurement(variant_id) == "carrier_frequency":
+        return kir_fit_rows(variant_id=variant_id)
+    return observation_rows(variant_id=variant_id)
+
+
+def _manifest(variant_id: str = HBS, model_version: str = "v1") -> ArtifactManifest:
     return ArtifactManifest(
         variant_id=variant_id,
         model_version=model_version,
@@ -64,11 +93,16 @@ def _manifest(variant_id: str = "chr11-5227002-T-A", model_version: str = "v1") 
         prior_seed=42,
         likelihood="beta_binomial",
         lengthscale_sigma=0.7,
-        n_observations=1071,
+        n_observations=6,
         support_counts={"observed": 2},
         target_grid_source="worldpop-1km-unconstrained",
         target_grid_version="fixture-2020",
-        measurement="allele_frequency",
+        measurement=_measurement(variant_id),
+        observations=observations_record(_observations(variant_id), measurement=_measurement(variant_id)),
+        draws=1200,
+        tune=1200,
+        chains=4,
+        target_accept=0.8,
     )
 
 
@@ -78,16 +112,16 @@ def test_publishing_twice_is_refused_because_artifacts_are_immutable(tmp_path):
     A silent overwrite is exactly the failure that guarantee exists to prevent, so the second
     write must raise rather than succeed quietly.
     """
-    publish(_frame(), tmp_path, manifest=_manifest())
+    publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     with pytest.raises(FileExistsError, match="immutable"):
-        publish(_frame(), tmp_path, manifest=_manifest())
+        publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
 
 
 def test_a_new_model_version_publishes_alongside_rather_than_replacing(tmp_path):
     """The key is `(variant_id, model_version, data_version)`, so a refit coexists with what it
     supersedes and an older citation keeps resolving."""
-    first = publish(_frame(), tmp_path, manifest=_manifest(model_version="v1"))
-    second = publish(_frame(), tmp_path, manifest=_manifest(model_version="v2"))
+    first = publish(_frame(), tmp_path, manifest=_manifest(model_version="v1"), observations=_observations())
+    second = publish(_frame(), tmp_path, manifest=_manifest(model_version="v2"), observations=_observations())
     assert first != second
     assert first.exists() and second.exists()
 
@@ -96,7 +130,7 @@ def test_the_support_mask_travels_with_the_numbers(tmp_path):
     """§4's defence against a persuasive-but-unfounded cline is that a consumer can tell measured
     from inferred. An artifact of values without `support` strips the column that makes it honest.
     """
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     frame, _ = read(directory)
     assert "support" in frame.columns
     assert "posterior_contraction" in frame.columns
@@ -109,12 +143,12 @@ def test_the_manifest_records_what_would_otherwise_be_unrecoverable(tmp_path):
     """A number is not citable without the assumptions behind it. The likelihood and the
     lengthscale prior in particular are per-variant choices (#116) that cannot be recovered from
     the cell values alone."""
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     _, manifest = read(directory)
     assert manifest["likelihood"] == "beta_binomial"
     assert manifest["lengthscale_sigma"] == 0.7
     assert manifest["correlation_range_km"] == 680.0
-    assert manifest["n_observations"] == 1071
+    assert manifest["n_observations"] == 6
     assert manifest["target_grid_source"] == "worldpop-1km-unconstrained"
     assert manifest["target_grid_version"] == "fixture-2020"
     assert manifest["artifact_format"] == ARTIFACT_FORMAT
@@ -126,7 +160,7 @@ def test_the_manifest_records_what_would_otherwise_be_unrecoverable(tmp_path):
 def test_a_frozen_format_one_artifact_remains_readable_without_invented_grid_provenance(
     tmp_path,
 ):
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     path = directory / "manifest.json"
     payload = json.loads(path.read_text())
     payload["artifact_format"] = 1
@@ -154,7 +188,7 @@ def test_a_frozen_format_one_artifact_remains_readable_without_invented_grid_pro
 
 
 def test_a_frozen_format_two_artifact_remains_readable_without_invented_local_prior(tmp_path):
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     manifest_path = directory / "manifest.json"
     payload = json.loads(manifest_path.read_text())
     payload["artifact_format"] = 2
@@ -172,7 +206,7 @@ def test_a_frozen_format_two_artifact_remains_readable_without_invented_local_pr
 
 
 def test_format_two_still_requires_target_grid_provenance(tmp_path):
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     path = directory / "manifest.json"
     payload = json.loads(path.read_text())
     payload["artifact_format"] = 2
@@ -184,7 +218,7 @@ def test_format_two_still_requires_target_grid_provenance(tmp_path):
 
 @pytest.mark.parametrize("field", ["prior_normalization", "prior_draws", "prior_seed"])
 def test_format_three_requires_every_prior_protocol_field(tmp_path, field):
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     path = directory / "manifest.json"
     payload = json.loads(path.read_text())
     del payload[field]
@@ -194,7 +228,7 @@ def test_format_three_requires_every_prior_protocol_field(tmp_path, field):
 
 
 def test_an_artifact_from_an_unknown_format_is_refused_not_misread(tmp_path):
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     path = directory / "manifest.json"
     payload = json.loads(path.read_text())
     payload["artifact_format"] = 999
@@ -205,7 +239,7 @@ def test_an_artifact_from_an_unknown_format_is_refused_not_misread(tmp_path):
 
 @pytest.mark.parametrize("bad_format", [True, 2.0, 3.0, "3", 2.9])
 def test_artifact_read_refuses_noninteger_or_boolean_format(tmp_path, bad_format):
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     path = directory / "manifest.json"
     payload = json.loads(path.read_text())
     payload["artifact_format"] = bad_format
@@ -220,7 +254,10 @@ def test_a_phenotype_composite_round_trips(tmp_path):
     everywhere; the directory name must be sanitised without losing the id in the data."""
     variant = "phenotype:g6pd-deficiency"
     directory = publish(
-        _frame(variant_id=variant), tmp_path, manifest=_manifest(variant_id=variant)
+        _frame(variant_id=variant),
+        tmp_path,
+        manifest=_manifest(variant_id=variant),
+        observations=_observations(variant),
     )
     assert ":" not in directory.name
     frame, manifest = read(directory)
@@ -245,11 +282,16 @@ def test_a_manifest_must_say_which_quantity_it_holds():
             prior_seed=42,
             likelihood="beta_binomial",
             lengthscale_sigma=0.7,
-            n_observations=1,
+            n_observations=6,
             support_counts={},
             target_grid_source="worldpop-1km-unconstrained",
             target_grid_version="fixture-2020",
             measurement="whatever",
+            observations=observations_record(_observations("kir:2dl1"), measurement="carrier_frequency"),
+            draws=1200,
+            tune=1200,
+            chains=4,
+            target_accept=0.8,
         )
 
 
@@ -267,11 +309,16 @@ def test_a_new_manifest_refuses_blank_target_grid_provenance(field):
         "prior_seed": 42,
         "likelihood": "beta_binomial",
         "lengthscale_sigma": 0.7,
-        "n_observations": 1,
+        "n_observations": 6,
         "support_counts": {"observed": 1},
         "target_grid_source": "worldpop-1km-unconstrained",
         "target_grid_version": "fixture-2020",
         "measurement": "allele_frequency",
+        "observations": observations_record(_observations(), measurement="allele_frequency"),
+        "draws": 1200,
+        "tune": 1200,
+        "chains": 4,
+        "target_accept": 0.8,
     }
     values[field] = ""
     with pytest.raises(ValueError, match=field):
@@ -311,17 +358,22 @@ def test_the_manifest_round_trips_full_float_precision(tmp_path):
         prior_seed=42,
         likelihood="beta_binomial",
         lengthscale_sigma=0.7,
-        n_observations=1071,
+        n_observations=6,
         support_counts={"observed": 2},
         target_grid_source="worldpop-1km-unconstrained",
         target_grid_version="test",
         measurement="allele_frequency",
+        observations=observations_record(_observations(), measurement="allele_frequency"),
+        draws=1200,
+        tune=1200,
+        chains=4,
+        target_accept=0.8,
     )
     published = json.loads(manifest.to_json())
     assert published["prior_normalization"] == PRIOR_NORMALIZATION
     assert published["correlation_range_km"] == rho
 
-    directory = publish(_frame(), tmp_path, manifest=manifest)
+    directory = publish(_frame(), tmp_path, manifest=manifest, observations=_observations())
     on_disk = json.loads((directory / "manifest.json").read_text())
     assert on_disk["correlation_range_km"] == rho
 
@@ -331,7 +383,7 @@ def test_format_three_refuses_malformed_per_cell_prior_before_creating_directory
     frame = _frame()
     frame.loc[2, "prior_frequency_sd"] = bad
     with pytest.raises(ValueError, match="prior_frequency_sd"):
-        publish(frame, tmp_path, manifest=_manifest())
+        publish(frame, tmp_path, manifest=_manifest(), observations=_observations())
     assert not list(tmp_path.iterdir())
 
 
@@ -347,14 +399,14 @@ def test_format_three_publish_refuses_nonnumeric_sd_columns_before_creating_dire
         frame[column] = True
 
     with pytest.raises(ValueError, match="numeric.*Boolean"):
-        publish(frame, tmp_path, manifest=_manifest())
+        publish(frame, tmp_path, manifest=_manifest(), observations=_observations())
     assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("column", ["prior_frequency_sd", "post_sd", "posterior_contraction"])
 @pytest.mark.parametrize("bad_kind", ["numeric_strings", "booleans"])
 def test_format_three_read_refuses_nonnumeric_sd_columns(tmp_path, column, bad_kind):
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     path = directory / "cells.parquet"
     frame = pd.read_parquet(path)
     if bad_kind == "numeric_strings":
@@ -371,11 +423,11 @@ def test_format_three_refuses_inconsistent_contraction(tmp_path):
     frame = _frame()
     frame.loc[0, "posterior_contraction"] += 1e-6
     with pytest.raises(ValueError, match="inconsistent"):
-        publish(frame, tmp_path, manifest=_manifest())
+        publish(frame, tmp_path, manifest=_manifest(), observations=_observations())
 
 
 def test_format_three_read_refuses_invalid_measurement(tmp_path):
-    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
     path = directory / "manifest.json"
     payload = json.loads(path.read_text())
     payload["measurement"] = "plausible-frequency"
@@ -389,7 +441,7 @@ def test_format_three_round_trips_nontrivial_binary64_prior_values(tmp_path):
     values = np.array([0.12518374619283746, 0.11900000000000001, 0.13, 0.17, 0.09])
     frame["prior_frequency_sd"] = values
     frame["posterior_contraction"] = frame["post_sd"].to_numpy() / values
-    restored, _ = read(publish(frame, tmp_path, manifest=_manifest()))
+    restored, _ = read(publish(frame, tmp_path, manifest=_manifest(), observations=_observations()))
     np.testing.assert_array_equal(restored["prior_frequency_sd"].to_numpy(), values)
 
 
@@ -475,3 +527,223 @@ def test_cell_table_refuses_malformed_local_prior_provider(bad_prior):
             model_version="v2",
             data_version="test",
         )
+
+
+# --- inputs travel with outputs (#45) ---
+
+
+def test_the_fits_input_travels_with_the_cells(tmp_path):
+    """The rows the fit consumed sit beside the cells, and the manifest names their exact bytes."""
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    payload = (directory / OBSERVATIONS_FILE).read_bytes()
+    _, manifest = read(directory)
+    record = manifest["observations"]
+    assert record["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert record["bytes"] == len(payload)
+    assert record["row_count"] == manifest["n_observations"] == 6
+    assert record["columns"][6:8] == ["ac", "an"]
+    pd.testing.assert_frame_equal(read_observations(directory), _observations())
+
+
+def test_the_manifest_is_written_last(tmp_path, monkeypatch):
+    """A manifest is the claim that the directory is complete, so nothing may follow it."""
+    write_bytes = Path.write_bytes
+
+    def fail_on_input(path, data):
+        if path.name == OBSERVATIONS_FILE:
+            raise OSError("disk full")
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", fail_on_input)
+    with pytest.raises(OSError, match="disk full"):
+        publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    (directory,) = tmp_path.iterdir()
+    assert not (directory / "manifest.json").exists()
+
+
+def test_overwriting_removes_the_old_manifest_before_writing_anything(tmp_path, monkeypatch):
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    write_bytes = Path.write_bytes
+
+    def fail_on_input(path, data):
+        if path.name == OBSERVATIONS_FILE:
+            raise OSError("disk full")
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", fail_on_input)
+    with pytest.raises(OSError, match="disk full"):
+        publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations(), overwrite=True)
+    assert not (directory / "manifest.json").exists()
+
+
+def test_publish_refuses_a_record_that_does_not_describe_the_table(tmp_path):
+    with pytest.raises(ValueError, match="does not describe"):
+        publish(_frame(), tmp_path, manifest=_manifest(), observations=observation_rows(5))
+    assert not list(tmp_path.iterdir())
+
+
+def test_publish_refuses_another_variants_rows_as_the_input(tmp_path):
+    rows = _observations("kir:2dl1")
+    manifest = replace(_manifest(), observations=observations_record(rows, measurement="allele_frequency"))
+    with pytest.raises(ValueError, match="kir:2dl1"):
+        publish(_frame(), tmp_path, manifest=manifest, observations=rows)
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_manifest_refuses_an_input_record_of_another_size():
+    with pytest.raises(ValueError, match="n_observations"):
+        replace(_manifest(), n_observations=1071)
+    with pytest.raises(ValueError, match="ObservationsRecord"):
+        replace(_manifest(), observations={"row_count": 6})
+
+
+def test_reading_the_input_refuses_bytes_that_are_not_the_recorded_table(tmp_path):
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    other = serialize_observations(observation_rows(5), measurement="allele_frequency")[0]
+    (directory / OBSERVATIONS_FILE).write_bytes(other)
+    with pytest.raises(ValueError, match="sha256"):
+        read_observations(directory)
+
+
+def test_an_artifact_published_before_the_rule_has_no_input_to_read(tmp_path):
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    path = directory / "manifest.json"
+    payload = json.loads(path.read_text())
+    del payload["observations"]
+    path.write_text(json.dumps(payload))
+    (directory / OBSERVATIONS_FILE).unlink()
+    read(directory)  # the cells stay readable
+    with pytest.raises(ValueError, match="does not carry"):
+        read_observations(directory)
+
+
+# --- a KIR artifact's input is carriers over individuals, never allele counts (#133) ---
+
+
+def test_a_manifest_refuses_an_input_record_of_another_measurement():
+    """The input's measurement is the artifact's: a carrier surface cannot cite an allele-count table."""
+    allele_record = observations_record(kir_fit_rows(), measurement="allele_frequency")
+    with pytest.raises(ValueError, match="measurement"):
+        replace(_manifest("kir:2dl1"), observations=allele_record)
+    with pytest.raises(ValueError, match="measurement"):
+        replace(_manifest(), measurement="carrier_frequency")
+
+
+def test_a_kir_artifact_publishes_its_input_under_the_carrier_contract(tmp_path):
+    variant = "kir:2dl1"
+    consumed = _observations(variant)
+    directory = publish(
+        _frame(variant_id=variant), tmp_path, manifest=_manifest(variant), observations=consumed
+    )
+    _, manifest = read(directory)
+    record = manifest["observations"]
+    assert manifest["measurement"] == record["measurement"] == "carrier_frequency"
+    assert record["schema"] == "contract/carrier_observations.schema.json"
+    assert record["columns"][6:8] == ["carriers", "n_individuals"]
+    on_disk = pd.read_parquet(directory / OBSERVATIONS_FILE)
+    assert not {"ac", "an"} & set(on_disk.columns)
+    published = read_observations(directory)
+    pd.testing.assert_frame_equal(
+        OBSERVATIONS_SCHEMA.validate(afnd_carriers.as_binomial(published)), consumed
+    )
+
+
+def test_reading_an_input_refuses_a_record_of_another_measurement(tmp_path):
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    path = directory / "manifest.json"
+    payload = json.loads(path.read_text())
+    payload["measurement"] = "carrier_frequency"
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="measurement"):
+        read_observations(directory)
+
+
+# --- The sampling budget a surface was fitted at (§6; #522) -----------------------------------
+#
+# A published surface fitted at 400 draws and one fitted at 1,200 are indistinguishable by
+# inspection, and 400 is the budget at which HbS missed the ESS floor and G6PD never mixed
+# (#111). A manifest that cannot say which it was leaves a reader unable to judge the surface it
+# is citing, so the budget is required on write, and absent on read only for the artifacts that
+# were published before this record existed.
+
+
+def test_a_published_manifest_records_the_sampling_budget_it_was_fitted_at(tmp_path):
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    on_disk = json.loads((directory / "manifest.json").read_text())
+    assert on_disk["draws"] == 1200
+    assert on_disk["tune"] == 1200
+    assert on_disk["chains"] == 4
+    assert on_disk["target_accept"] == 0.8
+    assert sampling_budget(on_disk) == SamplingBudget(
+        draws=1200, tune=1200, chains=4, target_accept=0.8
+    )
+
+
+def test_a_manifest_cannot_be_written_without_a_sampling_budget():
+    """No default. A publisher that cannot say what budget it fitted at is incomplete, not ready
+    to publish — the same rule the ascertainment fields follow (§6)."""
+    values = _manifest().__dict__.copy()
+    for field in SAMPLING_BUDGET_FIELDS:
+        del values[field]
+    with pytest.raises(TypeError, match="draws"):
+        ArtifactManifest(**values)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("draws", 0),
+        ("draws", -1),
+        ("draws", 1200.0),
+        ("draws", True),
+        ("tune", 0),
+        ("chains", 0),
+        ("chains", 1.5),
+        ("target_accept", 0.0),
+        ("target_accept", 1.0),
+        ("target_accept", float("nan")),
+    ],
+)
+def test_a_new_manifest_refuses_an_impossible_sampling_budget(field, value):
+    values = _manifest().__dict__.copy()
+    values[field] = value
+    with pytest.raises(ValueError, match=field):
+        ArtifactManifest(**values)
+
+
+def test_an_artifact_published_before_the_budget_was_recorded_still_reads(tmp_path):
+    """§5 forbids rewriting a published artifact, so the ones already in the data store will never
+    carry a budget. They must keep reading, and report the budget as unknown rather than guess."""
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    path = directory / "manifest.json"
+    stored = json.loads(path.read_text())
+    for field in SAMPLING_BUDGET_FIELDS:
+        del stored[field]
+    path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+
+    _, manifest = read(directory)
+    assert sampling_budget(manifest) is None
+
+
+def test_a_half_recorded_sampling_budget_is_refused_on_read(tmp_path):
+    """Draws without chains answers nothing: r_hat is a between-chain statistic, so 1,200 draws
+    over one chain is not the 1,200 the project means. A partial record is refused, not read."""
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    path = directory / "manifest.json"
+    stored = json.loads(path.read_text())
+    del stored["chains"]
+    path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+
+    with pytest.raises(ValueError, match="chains"):
+        read(directory)
+
+
+def test_a_malformed_sampling_budget_is_refused_on_read(tmp_path):
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    path = directory / "manifest.json"
+    stored = json.loads(path.read_text())
+    stored["draws"] = 0
+    path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+
+    with pytest.raises(ValueError, match="draws"):
+        read(directory)

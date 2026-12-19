@@ -77,13 +77,13 @@ invariants rather than added as disclaimers:
 And the bar for v1 is reproducing published science, not shipping a demo: the pipeline must
 independently arrive at the *Lancet* sickle-cell numbers, at Howes et al.'s G6PD numbers, and at
 carrier rates that national screening programmes have already measured directly. Failing those
-tests blocks publication of anything else.
+tests blocks publication of every other variant's burden layer.
 
 ## Status
 
 | | |
 |---|---|
-| **Atlas** | P0/P1 data contracts and adapters, P2 surface kernels, P3 burden kernels, and a fixture-backed P4 read path are implemented. The diagnostic preview proves browser → API → DuckDB → immutable Parquet; it is not the product map. |
+| **Atlas** | P0/P1 data contracts and adapters, P2 surface kernels and P3 burden kernels are implemented. A diagnostic P4 read path is deployed on Cloud Run ([#147](https://github.com/genomeOS/genomeOS/pull/147)) and serves the MAP HbS/G6PD surfaces from a read-only GCS bucket; its preview proves browser → API → DuckDB → immutable Parquet and is not the product map. The [globe explorer](https://genome-os.org/app/) shows measured observations and fitted surfaces for a catalog of 30 maps, read from a static export rather than the API. The v1 gate is not met yet: HbS parity against Piel et al. currently fails ([#45](https://github.com/genomeOS/genomeOS/issues/45)), and the design holds back every burden layer until it passes. |
 | **Pan-UKB evidence API** | Running. Provenance-first API over Pan-UK Biobank metadata and selectively indexed ancestry-stratified GWAS associations — the trait and effect-size layer of the atlas. Full summary-statistics files stay in public object storage and are queried by genomic region through a [Tabix](https://www.htslib.org/doc/tabix.html) boundary. |
 
 ## Documentation
@@ -102,8 +102,24 @@ background; there is a glossary at the end.
 | [Pan-UKB architecture](docs/panukb-architecture.md) | The serving model for the GWAS evidence layer |
 | [Board conventions](docs/board-conventions.md) | Labels, priorities, milestones, automation |
 | [Deployment guide](docs/deployment-gcp.md) · [gcloud wrapper](docs/repo-gcloud-auth.md) | GCP operations |
+| [Data store](docs/data-store.md) | Where the data lives (a public bucket, not git) and how to fetch and verify it |
 | [Dataset assessment (#3)](https://github.com/genomeOS/genomeOS/issues/3) | Every candidate data source, scored — the upstream document for the whole design |
 | [Prior art review (#4)](https://github.com/genomeOS/genomeOS/discussions/4) | Everything that has tried this before, and what is genuinely unbuilt |
+
+## Getting the data
+
+The data is open: the fitted surfaces, validation evidence and curated inputs are in a public data
+store at `https://storage.googleapis.com/genomeos-atlas-data/`, with no credentials needed. Git keeps only a checksummed manifest per release
+(`data/releases/`); the store's own copy is at `manifests/<release>.json` under that URL. Clone
+without the historical data blobs, then fetch what you need:
+
+```bash
+git clone --filter=blob:none https://github.com/genomeOS/genomeOS.git && cd genomeOS
+python scripts/fetch_data.py                 # every file sha256-verified against the manifest
+```
+
+Details, including what is not published yet (trained models, raw third-party harvests), are in
+[the data store guide](docs/data-store.md).
 
 ## Contributing
 

@@ -11,17 +11,17 @@ work. Every issue carries four labels and four board fields.
 | `P*:` | `P0:registry` `P1:observations` `P2:surfaces` `P3:burden` `P4:backend` `P5:map-ui` `launch` | Which sub-project of the [design spec](superpowers/specs/2026-08-22-genome-os-atlas-v1-design.md). |
 | `skill:*` | `spatial-stats` `popgen` `clinical-genetics` `data-engineering` `frontend` `geospatial` `governance` `partnerships` | So an incoming contributor can filter to what they can actually do. |
 | `priority:*` | `critical` `high` `medium` `low` | See below. |
-| `needs-owner` | — | Nobody on the team currently has the skill this issue requires. |
 
 ## Priority semantics
 
 Priority is derived from the **dependency graph**, not from enthusiasm. It answers "what breaks
 if this is late", not "what would be nice".
 
-- **critical** — blocks other work, or *is* the definition of done. Twelve issues. Examples: the
-  registry schema (blocks every P0 adapter), the INLA-SPDE runtime decision (blocks all of P2),
-  the MAP survey adapter (without it `β_design` is unidentifiable, so P2 cannot start), and
-  golden test 1 (HbS parity — spec §8's definition of done).
+- **critical** — blocks other work, or *is* the definition of done. Examples from the first
+  board: the registry schema (blocked every P0 adapter), the inference-runtime decision (blocked
+  all of P2; settled as PyMC rather than INLA in #34), and the MAP survey adapter (without it
+  `β_design` is unidentifiable). All three are done. Golden test 1 (HbS parity — spec §8's
+  definition of done) remains critical, with the issues that block it.
 - **high** — the milestone is meaningless without it.
 - **medium** — wanted for the milestone.
 - **low** — safe to defer.
@@ -30,7 +30,7 @@ if this is late", not "what would be nice".
 
 **Status** — `Backlog` · `Ready` · `In progress` · `In review` · `Blocked` · `Done` ·
 `Not planned`. `Ready` means fully specified with code in the plan and unblocked — pick one up
-without asking. `Blocked` is set automatically for `needs-owner` issues.
+without asking.
 
 **Sub-project**, **Skill**, **Priority** mirror the labels so the board can group and sort by
 them. **Estimate** is a free number field, unset by default.
@@ -70,21 +70,22 @@ close-as-completed → `Done`, new issue → on the board as `Backlog`.
 
 Configuration lives in repository variables (`PROJECT_ID`, `STATUS_FIELD_ID`,
 `BACKLOG_OPTION_ID`, `DONE_OPTION_ID`, `NOT_PLANNED_OPTION_ID`, `IN_PROGRESS_OPTION_ID`),
-already set for the organisation board. It needs one secret, `PROJECT_TOKEN`, also set:
+already set for the organisation board. It needs one secret, `PROJECT_TOKEN`, held by the
+`project-board` environment rather than the repository:
 
 ```bash
-gh secret set PROJECT_TOKEN -R genomeOS/genomeOS
+gh secret set PROJECT_TOKEN --env project-board -R genomeOS/genomeOS
 ```
 
 The default `GITHUB_TOKEN` cannot write to Projects v2, so the workflow needs a personal access
-token. The current secret is a classic PAT with the **`project`** and **`repo`** scopes. It dates
-from when the board was owned by a user account, where fine-grained tokens cannot reach Projects
-at all. It kept working after the board moved to the organisation on 2026-10-10 (#425).
+token. Use a fine-grained token with **genomeOS** as the resource owner, organisation permission
+**`Projects: Read and write`**, and repository access to `genomeOS/genomeOS` with
+**`Issues: Read`**, and nothing else.
 
-When the token is next rotated, prefer a fine-grained token with **genomeOS** as the resource
-owner, organisation permission **`Projects: Read and write`**, and repository access to
-`genomeOS/genomeOS` with **`Issues: Read`**. The board belongs to the organisation now, so the
-fine-grained route is available.
+The `project-board` environment allows deployments from `main` only, so a workflow pushed to
+any other branch cannot read the token. The earlier repository secret was a classic PAT with the
+`project` and **`repo`** scopes, readable by any write collaborator's branch workflow and
+sufficient to push code as its owner. It is retired once the environment secret is in place.
 
 ## One manual step
 
@@ -92,5 +93,4 @@ fine-grained route is available.
 ascending (Critical first). Projects v2 view configuration — grouping and sorting — is not
 writable through the API, so this is the one thing that has to be done in the UI.
 
-(The `PROJECT_TOKEN` secret is set, and auto-add is handled by the workflow above rather than by
-the UI-only built-in.)
+(Auto-add is handled by the workflow above rather than by the UI-only built-in.)

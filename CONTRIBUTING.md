@@ -14,14 +14,27 @@ every contributor, human or agent. **Read it before writing code.** It is short 
    | If you are touching | Read |
    |---|---|
    | Publication / literature evidence | [`docs/literature-evidence-curation.md`](docs/literature-evidence-curation.md) |
-   | Data ingestion of any source | [Issue #3](https://github.com/bschilder/genomeOS/issues/3) — what every source is for and its access terms |
+   | Data ingestion of any source | [Issue #3](https://github.com/genomeOS/genomeOS/issues/3) — what every source is for and its access terms |
    | The Pan-UKB evidence slice | [`docs/panukb-architecture.md`](docs/panukb-architecture.md) |
    | The population registry, observations, surfaces, burden | [`docs/scientific-engineering-objectives.md`](docs/scientific-engineering-objectives.md) |
    | The board, labels, or status | [`docs/board-conventions.md`](docs/board-conventions.md) |
+   | Published data: artifacts, validation outputs, releases | [`docs/data-store.md`](docs/data-store.md) — the public data store, its manifests and the fetch and publish tools |
+   | Cloud spend, the budget, the data-store kill switch | [`docs/cost-controls.md`](docs/cost-controls.md) |
+
+## Getting the code and the data
+
+```bash
+git clone --filter=blob:none https://github.com/genomeOS/genomeOS.git
+```
+
+`--filter=blob:none` skips the large data files that older commits still carry. Published data is not
+in git. It lives in the public data store at `https://storage.googleapis.com/genomeos-atlas-data/`, and `python scripts/fetch_data.py` downloads any part of it
+into `data/` over HTTPS, with no credentials, checking every file's sha256 against the committed
+release manifest. See [`docs/data-store.md`](docs/data-store.md).
 
 ## Check the issues first — open *and* closed
 
-The [issue tracker](https://github.com/bschilder/genomeOS/issues) is the record of what has been
+The [issue tracker](https://github.com/genomeOS/genomeOS/issues) is the record of what has been
 done, what was decided, and why.
 
 ```bash
@@ -37,7 +50,15 @@ Status `Ready` means fully specified and unblocked. Take it without asking.
 
 ## Before you open a pull request
 
-Run every gate. The PR template lists them, and CI runs the same set.
+Run every gate below; the PR template lists them too. CI runs all of them, except that a pull
+request changing only paths its Python job never reads, such as prose under `docs/`, skips that
+job ([#470](https://github.com/genomeOS/genomeOS/pull/470)). It also runs three checks that need
+its own environment:
+
+- that the coverage badge is current;
+- a container build with an HTTP smoke test;
+- for changes the `pages` workflow watches (its `paths` filter), the website gates in
+  `.github/workflows/pages.yml`.
 
 ```bash
 python -m pip install -e '.[dev,atlas,surfaces,geo,figures]'
@@ -45,9 +66,15 @@ ruff check .
 python scripts/freeze_contract.py --check
 python scripts/check_module_size.py
 python scripts/check_private_files.py
+python scripts/check_commercial_use.py
 python scripts/smoke.py
 pytest
 ```
+
+If you touched `website/`, or `scripts/export_atlas_web.py` that feeds it, also run the website
+gates from `website/` — `npm run format:check`, `npm run check`, `npm test`, and the build, link
+and browser checks. The full list, and why an exporter-only change needs them, is under
+"Commands" in [`AGENTS.md`](AGENTS.md).
 
 If you changed a schema, run `python scripts/freeze_contract.py` and commit the `contract/` diff.
 That diff is the review surface for schema change, and CI fails if it is stale.
@@ -73,6 +100,9 @@ broken build and can be cited before anyone notices.
   copy a paper's country or coordinates into an evidence ledger.
 - **Record source terms.** A completed check finding no explicit restriction is
   `no_restriction_found`; a check that did not happen is `not_checked`. The difference matters.
+- **Generated data is published, not committed.** New artifacts, validation outputs and other
+  generated files go into a new data-store release (`scripts/build_data_release.py`; a maintainer
+  uploads it). Only the release manifest and hand-curated, diff-reviewed inputs are committed.
 
 ## Filing work
 
@@ -84,7 +114,7 @@ feature PR — priority here is derived from the dependency graph, so unschedule
 critical-path work even when it is a good idea.
 
 **Improving the science?** Very welcome. Comment on the relevant issue or open a new one. The
-dataset scores in [#3](https://github.com/bschilder/genomeOS/issues/3) and the statistics are both
+dataset scores in [#3](https://github.com/genomeOS/genomeOS/issues/3) and the statistics are both
 fair game.
 
 Apply the four label families (`type:*`, `P*:`, `skill:*`, `priority:*`) if you can. If you cannot —

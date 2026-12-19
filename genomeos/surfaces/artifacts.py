@@ -19,19 +19,40 @@ of values alone would strip exactly the column that makes the surface honest.
 
 Written with ``partition_cols=["variant_id"]`` so one variant can be published, superseded or
 withdrawn without rewriting the others — which is what immutability requires in practice.
+
+**The input travels with the output** (#45). Beside ``cells.parquet`` sits ``observations.parquet``,
+exactly the table the fit consumed (``surfaces.fit_input``), and the manifest records its sha256,
+size, row count, measurement and contract. ``manifest.json`` is written last, so a directory with a
+manifest is a directory whose files are all there.
+
+**The sampling budget travels with the numbers too** (#522). A surface fitted at 400 draws and one
+fitted at 1,200 look identical in the parquet, and 400 is the budget at which HbS missed the ESS
+floor at 199 and G6PD never mixed at all (r_hat 1.492, ESS 8 — #111). The manifest therefore
+records what NUTS was given, with no default: a publisher that cannot state its budget is
+incomplete rather than ready to publish. Artifacts published before this record existed cannot be
+back-filled, because §5 forbids rewriting them — `sampling_budget` reports those as unknown, which
+is the only honest answer about them.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 from pandas.api.types import is_bool_dtype, is_complex_dtype, is_numeric_dtype
 
 from genomeos.surfaces.fit import SurfaceFit
+from genomeos.surfaces.fit_input import (
+    OBSERVATIONS_FILE,
+    ObservationsRecord,
+    load_observations,
+    serialize_observations,
+)
 from genomeos.surfaces.mask import MaskConfig, classify_support
 from genomeos.surfaces.prior import PRIOR_DRAWS, PRIOR_NORMALIZATION
 
@@ -39,6 +60,11 @@ from genomeos.surfaces.prior import PRIOR_DRAWS, PRIOR_NORMALIZATION
 #: does not understand rather than silently misreading one.
 ARTIFACT_FORMAT = 3
 READABLE_ARTIFACT_FORMATS = frozenset({1, 2, ARTIFACT_FORMAT})
+
+#: The manifest keys that together state the posterior sampling budget (§6; #522). All four or
+#: none: draws without chains answers nothing, since r_hat is a between-chain statistic and 1,200
+#: draws over one chain is not the 1,200 the project means.
+SAMPLING_BUDGET_FIELDS: tuple[str, ...] = ("draws", "tune", "chains", "target_accept")
 
 #: The quantity a cell value carries. `allele_frequency` counts chromosomes; `carrier_frequency`
 #: counts individuals and comes from copy-number-variable genes such as KIR, where there is no
@@ -77,6 +103,52 @@ def _haversine_km(lat1, lon1, lat2, lon2):
 
 
 @dataclass(frozen=True)
+class SamplingBudget:
+    """What NUTS was actually given for this fit: the four numbers §12's gate is measured on."""
+
+    draws: int
+    tune: int
+    chains: int
+    target_accept: float
+
+    def __post_init__(self) -> None:
+        for name in ("draws", "tune", "chains"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, not {value!r}")
+        if isinstance(self.target_accept, bool) or not isinstance(
+            self.target_accept, (int, float)
+        ):
+            raise ValueError(f"target_accept must be a number, not {self.target_accept!r}")
+        if not 0.0 < float(self.target_accept) < 1.0:
+            raise ValueError(
+                f"target_accept must be strictly between 0 and 1, not {self.target_accept!r}"
+            )
+
+
+def sampling_budget(manifest: Mapping[str, Any]) -> SamplingBudget | None:
+    """The budget an artifact was fitted at, or `None` when the manifest predates the record.
+
+    `None` is a real answer, and the only honest one for the artifacts published before #522:
+    §5 forbids rewriting them, so nothing can be back-filled into their manifests. A *partial*
+    record is not an answer and raises instead — see `SAMPLING_BUDGET_FIELDS`.
+    """
+    missing = [field for field in SAMPLING_BUDGET_FIELDS if field not in manifest]
+    if len(missing) == len(SAMPLING_BUDGET_FIELDS):
+        return None
+    if missing:
+        raise ValueError(
+            f"a sampling budget records all of {list(SAMPLING_BUDGET_FIELDS)}; missing {missing}"
+        )
+    return SamplingBudget(
+        draws=manifest["draws"],
+        tune=manifest["tune"],
+        chains=manifest["chains"],
+        target_accept=manifest["target_accept"],
+    )
+
+
+@dataclass(frozen=True)
 class ArtifactManifest:
     """What was published, keyed as §5 requires, so an artifact can be cited and superseded."""
 
@@ -103,6 +175,18 @@ class ArtifactManifest:
     #: nothing downstream can detect (#133). A publisher that cannot say which it holds is
     #: incomplete, not ready to publish.
     measurement: str
+    #: The identity of `observations.parquet`, the table the fit consumed (#45). Required, with no
+    #: default: an artifact whose input cannot be named is not ready to publish. Its measurement is
+    #: this manifest's, so a carrier surface's input is published under the carrier contract.
+    observations: ObservationsRecord
+    #: The posterior sampling budget this surface was fitted at (§6; #522). Required, with no
+    #: default, for the same reason as `measurement`: two surfaces fitted at 400 and 1,200 draws
+    #: are indistinguishable in the parquet, and 400 is a budget §12 would have excluded (#111).
+    #: Copy them from the fit's own `FitConfig` rather than restating them at the call site.
+    draws: int
+    tune: int
+    chains: int
+    target_accept: float
     artifact_format: int = ARTIFACT_FORMAT
 
     def __post_init__(self) -> None:
@@ -134,9 +218,27 @@ class ArtifactManifest:
             or self.prior_seed < 0
         ):
             raise ValueError("prior_seed must be a nonnegative integer")
+        if not isinstance(self.observations, ObservationsRecord):
+            raise ValueError("observations must be the ObservationsRecord of the fit's input")
+        if self.observations.row_count != self.n_observations:
+            raise ValueError(
+                f"n_observations {self.n_observations} differs from the input's "
+                f"row_count {self.observations.row_count}"
+            )
+        if self.observations.measurement != self.measurement:
+            raise ValueError(
+                f"measurement {self.measurement!r} differs from the input's "
+                f"{self.observations.measurement!r}: a surface's counts are of one quantity (#133)"
+            )
+        SamplingBudget(
+            draws=self.draws,
+            tune=self.tune,
+            chains=self.chains,
+            target_accept=self.target_accept,
+        )
 
     def to_json(self) -> str:
-        return json.dumps(self.__dict__, indent=2, sort_keys=True) + "\n"
+        return json.dumps(asdict(self), indent=2, sort_keys=True) + "\n"
 
 
 def cell_table(
@@ -200,15 +302,38 @@ def cell_table(
 
 
 def publish(
-    frame: pd.DataFrame, root: Path, *, manifest: ArtifactManifest, overwrite: bool = False
+    frame: pd.DataFrame,
+    root: Path,
+    *,
+    manifest: ArtifactManifest,
+    observations: pd.DataFrame,
+    overwrite: bool = False,
 ) -> Path:
-    """Write one variant's artifact and its manifest under `root`.
+    """Write one variant's artifact, the table its fit consumed, and its manifest under `root`.
 
     Refuses to overwrite by default. §5's immutability is the point: a model change publishes new
     artifacts under a new `model_version` rather than replacing a map someone has already cited,
     and a silent overwrite is precisely the failure that guarantee exists to prevent.
+
+    `observations` is the fit's own record of its input (`SurfaceFit.observations`), in its
+    `ac`/`an` shape. Its bytes are re-derived here under `manifest.measurement`'s contract (a
+    carrier input is written as `carriers`/`n_individuals`, #133) and must be the ones
+    `manifest.observations` names, and every row must belong to the artifact's variant. Everything
+    is checked before the directory is created, and the manifest is written last.
     """
     _validate_current(frame, manifest.__dict__, context="surface artifact")
+    payload, record = serialize_observations(observations, measurement=manifest.measurement)
+    if record != manifest.observations:
+        raise ValueError(
+            "manifest.observations does not describe the observation table being published; build it "
+            "with fit_input.observations_record() from the same table and measurement"
+        )
+    variants = sorted(set(observations["variant_id"].astype(str)))
+    if variants != [manifest.variant_id]:
+        raise ValueError(
+            f"the input holds rows for {variants}, so it is not the input of {manifest.variant_id!r}'s "
+            "artifact"
+        )
     root = Path(root)
     stem = manifest.variant_id.replace(":", "__")
     directory = root / f"{stem}__{manifest.model_version}__{manifest.data_version}"
@@ -218,7 +343,11 @@ def publish(
             "model_version rather than overwriting, or pass overwrite=True deliberately."
         )
     directory.mkdir(parents=True, exist_ok=True)
+    # An overwritten directory loses its old manifest first, so no manifest ever describes a
+    # half-written set of files.
+    (directory / "manifest.json").unlink(missing_ok=True)
     frame.to_parquet(directory / "cells.parquet", index=False)
+    (directory / OBSERVATIONS_FILE).write_bytes(payload)
     (directory / "manifest.json").write_text(manifest.to_json())
     return directory
 
@@ -250,6 +379,31 @@ def read(directory: Path) -> tuple[pd.DataFrame, dict]:
     return frame, manifest
 
 
+def read_observations(directory: Path) -> pd.DataFrame:
+    """The table an artifact's fit consumed, refusing bytes its manifest does not name (#45).
+
+    Returned under its contract's own column names: a carrier artifact's input is
+    `carriers`/`n_individuals`, which `afnd_carriers.as_binomial` turns back into the fit's frame.
+    """
+    directory = Path(directory)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    record = manifest.get("observations")
+    if record is None:
+        raise ValueError(
+            f"{directory} does not carry the observation table its fit consumed: it was published "
+            "before inputs travelled with outputs (#45)"
+        )
+    frame = load_observations((directory / OBSERVATIONS_FILE).read_bytes(), record, context=str(directory))
+    if len(frame) != manifest.get("n_observations"):
+        raise ValueError(f"{directory}: the input's rows differ from n_observations")
+    if record["measurement"] != manifest.get("measurement"):
+        raise ValueError(
+            f"{directory}: the input's measurement {record['measurement']!r} is not the artifact's "
+            f"{manifest.get('measurement')!r} (#133)"
+        )
+    return frame
+
+
 def _validate_current(frame: pd.DataFrame, manifest: dict, *, context: str) -> None:
     """Validate format-3 normalization without changing stored binary64 values."""
     if "prior_frequency_sd" in manifest:
@@ -270,6 +424,10 @@ def _validate_current(frame: pd.DataFrame, manifest: dict, *, context: str) -> N
         raise ValueError(f"{context}: prior_seed must be a nonnegative integer")
     if manifest.get("measurement") not in MEASUREMENTS:
         raise ValueError(f"{context}: unknown measurement {manifest.get('measurement')!r}")
+    try:
+        sampling_budget(manifest)
+    except ValueError as error:
+        raise ValueError(f"{context}: {error}") from error
     missing = set(ARTIFACT_COLUMNS) - set(frame.columns)
     if missing:
         raise ValueError(f"{context}: missing format-3 columns {sorted(missing)}")

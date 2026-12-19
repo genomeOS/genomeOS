@@ -1,7 +1,12 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { cellToLatLng } from 'h3-js';
+import { cellToLatLng, latLngToCell } from 'h3-js';
 
+import {
+  contextSourceKey,
+  NATURAL_EARTH_BORDERS,
+} from '../src/atlas/context-sources';
+import type { AtlasCatalog } from '../src/atlas/contracts';
 import { StaticAtlasDataProvider } from '../src/atlas/static-provider';
 import { dataHref } from '../src/lib/data-url';
 import {
@@ -9,12 +14,21 @@ import {
   corruptArtifactTier,
   delayArtifactTier,
   displayedArtifactIds,
-  E2E_ARTIFACT_DATA_BASE,
   failArtifactTier,
-  installAtlasBrowserFixture,
   readInlineCatalog,
   urlMatchesKey,
 } from './atlas-browser-fixture';
+import {
+  besideGlobeCentre,
+  canvasCentre,
+  GLOBE_DISC_QUERY,
+  globeViewCentre,
+  heldReadoutsOf,
+  measureGlobeDisc,
+  shownSoon,
+  waitForSettledGlobe,
+  type Point,
+} from './atlas-globe-helpers';
 import {
   expandExplorerSheet,
   INSPECTOR_CAMERA,
@@ -22,14 +36,25 @@ import {
   markLegendLoading,
   recordedLegendLoading,
   recordLegendLoading,
+  waitForRevealWave,
   type LegendRow,
 } from './atlas-mobile-helpers';
+import {
+  cameraAtRest,
+  cellCamera,
+  EARLY_PROGRESS,
+  globeView,
+  holdRevealWave,
+  holdRevealWaveFromStart,
+  readWave,
+  renderedFrames,
+  SURFACE_ONLY,
+  waveFrame,
+} from './atlas-reveal-wave-helpers';
+import { useSiteFixtures } from './helpers/marketing';
 import { topLevelRoutes } from './site-routes';
 
-test.beforeEach(async ({ page }) => installAtlasBrowserFixture(page));
-test.afterEach(async ({ page }) => {
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
-});
+useSiteFixtures();
 
 async function chooseAtlasMap(page: Page, id: string): Promise<void> {
   await page
@@ -70,7 +95,7 @@ for (const route of topLevelRoutes) {
   });
 }
 
-test('primary navigation reaches working groups and exposes GitHub access', async ({
+test('primary navigation reaches Contribute and exposes GitHub access', async ({
   page,
   isMobile,
 }) => {
@@ -95,17 +120,26 @@ test('primary navigation reaches working groups and exposes GitHub access', asyn
   await expect(
     page.getByRole('link', { name: 'View genomeOS on GitHub' }).first(),
   ).toHaveAttribute('href', 'https://github.com/genomeOS/genomeOS');
+  await expect(
+    page.getByRole('link', { name: 'View genomeOS on X' }).first(),
+  ).toHaveAttribute('href', 'https://x.com/genomeOSorg');
+  await expect(
+    page.getByRole('link', { name: 'View genomeOS on LinkedIn' }).first(),
+  ).toHaveAttribute(
+    'href',
+    'https://www.linkedin.com/company/genomeos-foundation',
+  );
 
   if (isMobile) {
     await page.getByText('Menu', { exact: true }).click();
     await expect(atlas).toBeVisible();
     await page
       .getByRole('navigation', { name: 'Mobile navigation' })
-      .getByRole('link', { name: 'Working groups' })
+      .getByRole('link', { name: 'Contribute' })
       .click();
   } else {
-    // GitHub is the nav's last link, right after Technical docs; genomeOS
-    // Atlas stands outside the nav.
+    // GitHub is the nav's last link, right after Contact; genomeOS Atlas
+    // stands outside the nav.
     const primary = page.getByRole('navigation', {
       name: 'Primary navigation',
     });
@@ -119,22 +153,565 @@ test('primary navigation reaches working groups and exposes GitHub access', asyn
           ),
         ),
     ).toEqual([
-      'Project',
-      'Working groups',
+      'Projects',
       'Contribute',
-      'Technical docs',
+      'Docs',
+      'Contact',
       'View genomeOS on GitHub',
     ]);
     await expect(
       primary.getByRole('link', { name: 'genomeOS Atlas' }),
     ).toHaveCount(0);
-    await primary.getByRole('link', { name: 'Working groups' }).click();
+    await primary.getByRole('link', { name: 'Contribute' }).click();
   }
 
-  await expect(page).toHaveURL(/\/working-groups\/$/);
+  await expect(page).toHaveURL(/\/contribute\/$/);
   await expect(page.getByRole('heading', { level: 1 })).toContainText(
-    'Choose the part of the problem',
+    'Find work that fits how you think.',
   );
+});
+
+// Round 2 (spec §1.1, R2-4): one nav list everywhere. The site header, its Menu, the docs header
+// and the 404 read PRIMARY_NAV, so they name the same links in the same order.
+const NAV_NAMES = [
+  'Projects',
+  'Contribute',
+  'Docs',
+  'Contact',
+  'View genomeOS on GitHub',
+];
+const linkNames = (scope: Locator) =>
+  scope
+    .getByRole('link')
+    .evaluateAll((links) =>
+      links.map(
+        (link) => link.getAttribute('aria-label') ?? link.textContent!.trim(),
+      ),
+    );
+
+test(
+  'the site header, the docs header and the 404 name the same nav',
+  { tag: '@desktop-chromium' },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const route of ['/', '/projects/', '/docs/', '/404.html']) {
+      await page.goto(route);
+      expect(
+        await linkNames(
+          page.getByRole('navigation', { name: 'Primary navigation' }),
+        ),
+        route,
+      ).toEqual(NAV_NAMES);
+    }
+  },
+);
+
+test(
+  'the Menu names the same nav',
+  { tag: '@mobile-chromium' },
+  async ({ page }) => {
+    await page.goto('/');
+    await page.getByText('Menu', { exact: true }).click();
+    const names = await linkNames(
+      page.getByRole('navigation', { name: 'Mobile navigation' }),
+    );
+    expect(names.filter((name) => NAV_NAMES.includes(name))).toEqual(NAV_NAMES);
+  },
+);
+
+test(
+  'the docs header shows the GitHub link wherever the sidebar is not the mobile menu',
+  { tag: '@desktop-chromium' },
+  async ({ page }) => {
+    // From 50em Starlight's sidebar sits beside the page, so the mobile menu's social icons are
+    // gone; the header's own GitHub link must take over there, not only from 72em (#454 review).
+    for (const width of [800, 900, 1100, 1151, 1152, 1200, 1300, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/docs/');
+      const github = page
+        .locator('header')
+        .getByRole('link', { name: 'View genomeOS on GitHub' });
+      await expect(github, `${width} px`).toBeVisible();
+      await expect(github).toHaveAttribute(
+        'href',
+        'https://github.com/genomeOS/genomeOS',
+      );
+      // The page links join it once there is room for the whole nav: from 72em, and an em in a
+      // media query is the 16 px initial size, not the 18 px root, so from 1,152 px.
+      for (const name of ['Contribute', 'Contact'])
+        await expect(
+          page
+            .getByRole('navigation', { name: 'Primary navigation' })
+            .getByRole('link', { name }),
+          `${name} at ${width} px`,
+        ).toBeVisible({ visible: width >= 1152 });
+      // The docs header holds one row: nothing overflows it.
+      expect(
+        await page.evaluate(() => {
+          const row = document.querySelector('.docs-header')!;
+          return row.scrollWidth - row.clientWidth;
+        }),
+        `${width} px`,
+      ).toBeLessThanOrEqual(0);
+    }
+  },
+);
+
+// Design critique of the integrated build, round 2: at 1,024 px the docs bar had no primary nav and
+// no "Menu +" where site pages show it, and its Atlas pill wore a line globe and dropped the arrow
+// at 1,440 px. The pill is the site's at every width (the favicon's colour globe, the arrow
+// wherever the site's pill shows one), and from 50em to 72em the bar shows the site's Menu.
+test(
+  'the docs Atlas pill is the site pill: its colour globe, and its arrow where the site shows one',
+  { tag: '@desktop-chromium' },
+  async ({ page }) => {
+    // (The docs nav takes the row from 72em, so the compact pill starts there, a pixel before the
+    // site's 72.01rem; 1,152 px itself is left out.)
+    for (const width of [800, 1024, 1151, 1153, 1300, 1392, 1393, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/contribute/');
+      const site = await page
+        .locator('.launch-atlas-cta__arrow')
+        .evaluate((arrow) => arrow.checkVisibility());
+      await page.goto('/docs/');
+      const docs = await page
+        .locator('.docs-header__atlas')
+        .evaluate((pill) => ({
+          arrow: pill
+            .querySelector('.docs-header__atlas-arrow')!
+            .checkVisibility(),
+          stops: [...pill.querySelectorAll('stop')].map((stop) =>
+            stop.getAttribute('stop-color'),
+          ),
+          mark: pill
+            .querySelector('.docs-header__atlas-mark')!
+            .getBoundingClientRect().width,
+        }));
+      expect(docs.arrow, `${width} px arrow`).toBe(site);
+      // The favicon's gradient, from ion to violet, on the favicon's globe.
+      expect(docs.stops[0], `${width} px`).toBe('#12ffff');
+      expect(docs.stops.at(-1), `${width} px`).toBe('#9d11fc');
+      expect(docs.mark, `${width} px`).toBeGreaterThanOrEqual(20);
+    }
+  },
+);
+
+test(
+  'the docs bar shows the site’s "Menu +" from 50em to 72em, and it opens on the page links',
+  { tag: '@desktop-chromium' },
+  async ({ page }) => {
+    for (const width of [800, 1024, 1151, 1152, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto('/docs/');
+      const menu = page.locator('header details.docs-menu');
+      const summary = menu.locator('summary');
+      await expect(summary, `${width} px`).toBeVisible({
+        visible: width < 1152,
+      });
+      if (width >= 1152) continue;
+      await expect(summary).toHaveText('Menu');
+      const target = (await summary.boundingBox())!;
+      expect(target.height, `${width} px`).toBeGreaterThanOrEqual(44);
+      await summary.click();
+      const nav = page.getByRole('navigation', { name: 'Site navigation' });
+      await expect(nav).toBeVisible();
+      expect(await linkNames(nav)).toEqual(
+        NAV_NAMES.filter((name) => name !== 'View genomeOS on GitHub'),
+      );
+      await expect(nav.getByRole('link', { name: 'Docs' })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+      // It stays inside the screen, and Escape closes it, focus back on its summary.
+      const panel = (await nav.boundingBox())!;
+      expect(panel.x, `${width} px`).toBeGreaterThanOrEqual(0);
+      expect(panel.x + panel.width, `${width} px`).toBeLessThanOrEqual(width);
+      await nav.getByRole('link', { name: 'Projects' }).focus();
+      await page.keyboard.press('Escape');
+      await expect(nav).toBeHidden();
+      await expect(summary).toBeFocused();
+      // A press outside closes it too.
+      await summary.click();
+      await expect(nav).toBeVisible();
+      await page
+        .locator('main p')
+        .first()
+        .click({ position: { x: 2, y: 2 } });
+      await expect(nav).toBeHidden();
+    }
+  },
+);
+
+// Design review, round 2: the docs header set its nav right-aligned after Search, at weight 560 in
+// a lighter grey, with GitHub 2 px above the others, so from Home to Docs the primary nav jumped
+// about 440 px and changed weight. It reads as the site's: lockup, nav, then Search and the Atlas
+// link on the right; the site's weight and colours; one baseline.
+test(
+  'the docs header orders and sets its nav as the site header does',
+  { tag: '@desktop-chromium' },
+  async ({ page }) => {
+    const style = () =>
+      page
+        .getByRole('navigation', { name: 'Primary navigation' })
+        .getByRole('link')
+        .evaluateAll((links) =>
+          links.map((link) => {
+            const label = link.querySelector('span') ?? link;
+            const { fontWeight, color, fontSize } = getComputedStyle(label);
+            return [
+              link.getAttribute('aria-current') ? 'current' : 'link',
+              fontWeight,
+              color,
+              fontSize,
+            ].join(' ');
+          }),
+        );
+    for (const width of [1440, 1153, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/contribute/');
+      const site = await style();
+      // Design review, round 3: the lockup and the nav also stand where the compact site header
+      // puts them (the site gutter and 76rem container, the compact lockup), so neither jumps.
+      await page.evaluate(() => window.scrollTo(0, 900));
+      await expect(page.locator('.site-header')).toHaveClass(
+        /site-header--compact/,
+      );
+      const siteLogo = page.locator('.wordmark__logo');
+      const compactWidth = (2.6 * 18 * 1395) / 300;
+      await expect
+        .poll(async () => (await siteLogo.boundingBox())!.width)
+        .toBeCloseTo(compactWidth, 0);
+      const siteHeader = await page.evaluate(() => ({
+        lockup: document
+          .querySelector('.wordmark__logo')!
+          .getBoundingClientRect()
+          .toJSON() as DOMRect,
+        firstLink: document
+          .querySelector('nav[aria-label="Primary navigation"] a')!
+          .getBoundingClientRect()
+          .toJSON() as DOMRect,
+      }));
+      for (const route of ['/docs/', '/docs/system-overview/']) {
+        await page.goto(route);
+        const docs = await style();
+        // Docs is current here as Contribute is there; current and plain links match the site's.
+        expect(docs[2], `${route} at ${width}`).toBe(site[1]);
+        expect(
+          docs.filter((_, index) => index !== 2),
+          `${route} at ${width}`,
+        ).toEqual(site.filter((_, index) => index !== 1));
+        const geometry = await page.evaluate(() => {
+          const header = document.querySelector('header')!;
+          const nav = header.querySelector(
+            'nav[aria-label="Primary navigation"]',
+          )!;
+          const search = header.querySelector('button[data-open-modal]')!;
+          const box = (element: Element) =>
+            element.getBoundingClientRect().toJSON();
+          const baselines = [...nav.querySelectorAll('a')].map((link) => {
+            const range = document.createRange();
+            range.selectNodeContents(link.querySelector('span') ?? link);
+            return range.getBoundingClientRect().bottom;
+          });
+          return {
+            lockup: box(header.querySelector('.docs-header__lockup')!),
+            nav: box(nav),
+            firstLink: box(nav.querySelector('a')!),
+            search: box(search),
+            atlas: box(header.querySelector('.docs-header__atlas')!),
+            navFirst: Boolean(
+              nav.compareDocumentPosition(search) &
+              Node.DOCUMENT_POSITION_FOLLOWING,
+            ),
+            baselines,
+          };
+        });
+        const at = `${route} at ${width}`;
+        for (const edge of ['left', 'width'] as const)
+          expect(
+            Math.abs(geometry.lockup[edge] - siteHeader.lockup[edge]),
+            `${at}: lockup ${edge}`,
+          ).toBeLessThan(1);
+        expect(
+          Math.abs(geometry.firstLink.left - siteHeader.firstLink.left),
+          `${at}: first nav link`,
+        ).toBeLessThan(1);
+        // (Round 2 held the nav within 80 px of the lockup; it now stands exactly where the site
+        // header puts it, after the landing lockup's slot, 134 px after the compact lockup at 1440.)
+        expect(geometry.nav.left, at).toBeGreaterThan(geometry.lockup.right);
+        expect(geometry.search.left, at).toBeGreaterThan(geometry.nav.right);
+        expect(geometry.atlas.left, at).toBeGreaterThanOrEqual(
+          geometry.search.right,
+        );
+        expect(geometry.navFirst, `${at}: tab order`).toBe(true);
+        expect(
+          Math.max(...geometry.baselines) - Math.min(...geometry.baselines),
+          `${at}: one baseline`,
+        ).toBeLessThan(0.75);
+      }
+    }
+  },
+);
+
+// Contact page spec §1 (review 3, I-1): with Contact in the nav, Search had 75 px at 1,152 px. Its
+// magnifier shrank to nothing and its key hint ran 50 px onto the Atlas link, while the header's
+// row still fit and the boxes still lined up, so this looks inside the button. Search sheds its
+// key hint, then its label, where its room is too small. "Ctrl K" is the wider hint and shows on
+// Linux and Windows, "⌘ K" on a Mac, so both are checked whatever the host.
+for (const [platform, hint] of [
+  ['MacIntel', '⌘K'],
+  ['Linux x86_64', 'CtrlK'],
+] as const) {
+  test(
+    `the docs Search keeps its magnifier whole and its key hint clear of the Atlas link (${hint})`,
+    { tag: '@desktop-chromium' },
+    async ({ page }) => {
+      await page.addInitScript((value) => {
+        Object.defineProperty(Navigator.prototype, 'platform', {
+          get: () => value,
+        });
+      }, platform);
+      const widths = [
+        800, 1100, 1151, 1152, 1153, 1180, 1200, 1240, 1280, 1300, 1392, 1440,
+        1920,
+      ];
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 800 });
+        await page.goto('/docs/');
+        await page.evaluate(() => document.fonts.ready);
+        const search = page.locator('header button[data-open-modal]');
+        await expect(search).toBeEnabled();
+        await expect(search).toHaveAccessibleName('Search');
+        const at = `${width} px`;
+        const parts = await search.evaluate((button) => {
+          const box = (element: Element) =>
+            element.getBoundingClientRect().toJSON() as DOMRect;
+          const [icon, label, kbd] = [...button.children];
+          return {
+            overflow: button.scrollWidth - button.clientWidth,
+            button: box(button),
+            icon: box(icon),
+            iconEm: parseFloat(getComputedStyle(icon).fontSize),
+            shown: [...button.children]
+              .filter((part) => part.checkVisibility())
+              .map((part) => ({ tag: part.tagName, ...box(part) })),
+            label: label.checkVisibility(),
+            kbd: kbd.checkVisibility()
+              ? { text: kbd.textContent, right: box(kbd).right }
+              : null,
+            atlas: box(document.querySelector('.docs-header__atlas')!),
+          };
+        });
+        expect(parts.overflow, `${at}: overflow`).toBeLessThanOrEqual(0);
+        // The magnifier is whole: 1em across, as Starlight draws it.
+        expect(parts.icon.width, `${at}: magnifier`).toBeCloseTo(
+          parts.iconEm,
+          0,
+        );
+        for (const part of parts.shown) {
+          expect(part.left, `${at}: ${part.tag}`).toBeGreaterThanOrEqual(
+            parts.button.left,
+          );
+          expect(part.right, `${at}: ${part.tag}`).toBeLessThanOrEqual(
+            parts.button.right,
+          );
+        }
+        expect(parts.button.right, at).toBeLessThanOrEqual(parts.atlas.left);
+        expect(parts.button.width, `${at}: target`).toBeGreaterThanOrEqual(44);
+        expect(parts.button.height, `${at}: target`).toBeGreaterThanOrEqual(44);
+        if (parts.kbd) {
+          expect(parts.kbd.text, at).toBe(hint);
+          expect(parts.kbd.right, `${at}: key hint`).toBeLessThan(
+            parts.atlas.left,
+          );
+        }
+        // Search narrows first (round 2 spec §1.1), now that the Docs theme toggle sits beside it
+        // (§4.4), and the bar carries the site's "Menu +" up to 72em and the pill's arrow wherever
+        // the site's pill has it (design critique of the integrated build, round 2): the label and
+        // its key hint where there is room (about 1,000 px to 72em, and from 1,472 px); the label
+        // alone at 1,392 and 1,440 px; and the bare magnifier at 800 px and where the whole nav
+        // first shows (1,152 to 1,300 px).
+        if ((width >= 1000 && width < 1152) || width >= 1472) {
+          expect(parts.label, `${at}: label`).toBe(true);
+          expect(parts.kbd?.text, `${at}: key hint`).toBe(hint);
+        }
+        if (width === 1392 || width === 1440) {
+          expect(parts.label, `${at}: label`).toBe(true);
+          expect(parts.kbd, `${at}: no key hint`).toBeNull();
+        }
+        if (width <= 1153)
+          expect(
+            parts.shown.map(({ tag }) => tag),
+            at,
+          ).toEqual(
+            width === 800
+              ? ['svg']
+              : width < 1152
+                ? ['svg', 'SPAN', 'KBD']
+                : ['svg'],
+          );
+        if (width >= 1152 && width <= 1300)
+          expect(
+            parts.shown.map(({ tag }) => tag),
+            at,
+          ).toEqual(['svg']);
+      }
+      // The bare magnifier still opens Search, by pointer and by the shortcut it no longer shows.
+      await page.setViewportSize({ width: 1153, height: 800 });
+      await page.goto('/docs/');
+      const search = page.locator('header button[data-open-modal]');
+      await expect(search).toBeEnabled();
+      const dialog = page.getByRole('dialog', { name: 'Search' });
+      await search.click();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await page.keyboard.press('ControlOrMeta+k');
+      await expect(dialog).toBeVisible();
+    },
+  );
+}
+
+// The docs shell speaks the site's visual language, not stock Starlight (design review, round 1):
+// Raleway at the site's weights and tracking, square controls, a square ion-ruled current item, and
+// the current page shown as the site shows it (no underline). Round 2 (spec §4.4, R2-9): paper is
+// the default, with display type 20 heavier and the current page in ink; the dark choice keeps
+// round 1's values. The site header's current "Docs" is the site's bar in both.
+const DOCS_THEMES = {
+  paper: { h1: '390', h2: '420', current: 'rgb(7, 24, 49)' },
+  dark: { h1: '370', h2: '400', current: 'rgb(242, 248, 255)' },
+} as const;
+const DOCS_PAGER = {
+  paper: { rule: 'rgba(0, 106, 130, 0.2)', hover: 'rgb(0, 106, 130)' },
+  dark: { rule: 'rgba(112, 230, 255, 0.18)', hover: 'rgb(112, 230, 255)' },
+} as const;
+const chooseDocsTheme = (page: Page, theme: keyof typeof DOCS_THEMES) =>
+  theme === 'dark'
+    ? page.addInitScript(() => localStorage.setItem('starlight-theme', 'dark'))
+    : Promise.resolve();
+
+for (const theme of ['paper', 'dark'] as const) {
+  test(`the docs shell uses the site’s type, square controls and current-page mark (${theme})`, async ({
+    page,
+    isMobile,
+  }) => {
+    const pins = DOCS_THEMES[theme];
+    await chooseDocsTheme(page, theme);
+    await page.goto('/docs/system-overview/');
+    const h1 = page.getByRole('heading', { level: 1 });
+    await expect(h1).toHaveCSS('font-weight', pins.h1);
+    await expect(h1).toHaveCSS('letter-spacing', /^-/);
+    const h2 = page.locator('.sl-markdown-content h2').first();
+    await expect(h2).toHaveCSS('font-weight', pins.h2);
+    if (isMobile) {
+      const menu = page.locator('.sl-menu-button');
+      await expect(menu).toHaveCSS('border-radius', '0px');
+      await expect(menu).not.toHaveCSS(
+        'background-color',
+        'rgb(242, 248, 255)',
+      );
+      await menu.click();
+    } else {
+      await expect(page.locator('button[data-open-modal]')).toHaveCSS(
+        'border-radius',
+        '0px',
+      );
+    }
+    const current = page.locator('#starlight__sidebar a[aria-current="page"]');
+    await expect(current).toHaveCSS('border-radius', '0px');
+    await expect(current).toHaveCSS('color', pins.current);
+    if (!isMobile) {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const docs = page
+        .getByRole('navigation', { name: 'Primary navigation' })
+        .getByRole('link', { name: 'Docs' });
+      await expect(docs).toHaveCSS('color', 'rgb(242, 248, 255)');
+      await expect(docs).toHaveCSS('box-shadow', 'none');
+      await expect(docs).toHaveCSS('text-decoration-line', 'none');
+    }
+  });
+
+  // Design review, round 3: the previous and next cards were Starlight's rounded grey cards, set
+  // 4 px above the footer's Privacy link, and the docs H1 ran larger than the site's page H1.
+  test(`the docs pager cards are the site’s square link cards, clear of the footer links (${theme})`, async ({
+    page,
+    isMobile,
+  }) => {
+    const pins = DOCS_PAGER[theme];
+    await page.goto('/contribute/');
+    const siteH1 = await page
+      .getByRole('heading', { level: 1 })
+      .evaluate((heading) => getComputedStyle(heading).fontSize);
+    await chooseDocsTheme(page, theme);
+    await page.goto('/docs/system-overview/');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveCSS(
+      'font-size',
+      siteH1,
+    );
+    const cards = page.locator('.pagination-links a');
+    await expect(cards).toHaveCount(2);
+    for (const card of await cards.all()) {
+      await expect(card).toHaveCSS('border-radius', '0px');
+      await expect(card).toHaveCSS('border-top-color', pins.rule);
+      await expect(card).toHaveCSS('box-shadow', 'none');
+    }
+    const gap = await page.evaluate(() => {
+      const last = [...document.querySelectorAll('.pagination-links a')].at(
+        -1,
+      )!;
+      const privacy = document.querySelector('.docs-site-links a')!;
+      return (
+        privacy.getBoundingClientRect().top -
+        last.getBoundingClientRect().bottom
+      );
+    });
+    // At least 2rem (36 px at the 18 px root).
+    expect(gap).toBeGreaterThanOrEqual(36);
+    if (!isMobile) {
+      await cards.first().hover();
+      await expect(cards.first()).toHaveCSS('border-top-color', pins.hover);
+    }
+  });
+}
+
+test('a docs section heading draws one full-width rule, even when it wraps', async ({
+  page,
+}) => {
+  // Starlight sets a heading inline beside its anchor link, so a rule on the h2 itself spanned
+  // only the heading's first line (#454 design review).
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const route of ['/docs/', '/docs/scientific-safeguards/']) {
+      await page.goto(route);
+      const rules = await page.evaluate(() => {
+        const content = document
+          .querySelector('.sl-markdown-content')!
+          .getBoundingClientRect().width;
+        return [...document.querySelectorAll('.sl-markdown-content h2')].map(
+          (heading) => {
+            const host = heading.closest('.sl-heading-wrapper') ?? heading;
+            return {
+              heading: heading.textContent?.trim(),
+              rule: getComputedStyle(host).borderTopWidth,
+              widthMatches:
+                Math.abs(host.getBoundingClientRect().width - content) < 1,
+              innerRule:
+                host === heading
+                  ? '0px'
+                  : getComputedStyle(heading).borderTopWidth,
+            };
+          },
+        );
+      });
+      expect(rules.length, `${route} at ${width} px`).toBeGreaterThan(0);
+      for (const rule of rules)
+        expect(rule, `${route} at ${width} px`).toMatchObject({
+          rule: '1px',
+          widthMatches: true,
+          innerRule: '0px',
+        });
+    }
+  }
 });
 
 test('Atlas status replaces the launch action only on the Atlas page', async ({
@@ -149,7 +726,7 @@ test('Atlas status replaces the launch action only on the Atlas page', async ({
     /loading|validating|rendering|revealing|Atlas ready/i,
   );
 
-  await page.goto('/project/');
+  await page.goto('/projects/');
   await expect(header.getByLabel('Atlas status')).toHaveCount(0);
   await expect(
     header.getByRole('link', { name: 'genomeOS Atlas', exact: true }),
@@ -328,7 +905,7 @@ test(
     // second for as long as the page was open. The clock runs the page's
     // timers; the curtains keep the real one.
     await page.clock.install();
-    await page.goto('/project/');
+    await page.goto('/projects/');
     const curtains = page.locator('.launch-atlas-cta__lights i');
     await expect(curtains).toHaveCount(3);
     const playStates = () =>
@@ -442,15 +1019,15 @@ test(
 );
 
 test(
-  'GitHub sits in the primary nav right after Technical docs, set exactly like it',
+  'GitHub sits in the primary nav right after Contact, set exactly like it',
   { tag: '@desktop-chromium' },
   async ({ page }) => {
     const compare = () =>
       page.evaluate(() => {
         const nav = document.querySelector('nav.desktop-nav')!;
         const links = [...nav.querySelectorAll('a')];
-        const docs = links.find(
-          (link) => link.textContent!.trim() === 'Technical docs',
+        const contact = links.find(
+          (link) => link.textContent!.trim() === 'Contact',
         )!;
         const github = nav.querySelector<HTMLAnchorElement>('.github-link')!;
         const githubText = github.querySelector('span')!;
@@ -471,8 +1048,8 @@ test(
           return { top, bottom };
         };
         return {
-          after: links.indexOf(github) - links.indexOf(docs),
-          docs: { text: text(docs), type: type(docs) },
+          after: links.indexOf(github) - links.indexOf(contact),
+          contact: { text: text(contact), type: type(contact) },
           github: { text: text(githubText), type: type(githubText) },
           last: links[links.length - 1] === github,
         };
@@ -481,17 +1058,17 @@ test(
       const measured = await compare();
       expect(measured.after, label).toBe(1);
       expect(measured.last, label).toBe(true);
-      expect(measured.github.type, label).toEqual(measured.docs.type);
+      expect(measured.github.type, label).toEqual(measured.contact.type);
       for (const edge of ['top', 'bottom'] as const)
         expect(
-          Math.abs(measured.github.text[edge] - measured.docs.text[edge]),
+          Math.abs(measured.github.text[edge] - measured.contact.text[edge]),
           `${label}: text ${edge}`,
         ).toBeLessThanOrEqual(0.5);
     };
 
     for (const width of [1153, 1280, 1440, 1920]) {
       await page.setViewportSize({ width, height: 900 });
-      for (const route of ['/', '/project/']) {
+      for (const route of ['/', '/projects/']) {
         await page.goto(route);
         await page.evaluate(() => document.fonts.ready);
         await expectAligned(`${route} at ${width} px, landing`);
@@ -1061,7 +1638,7 @@ for (const route of ['/', '/contribute/']) {
 
 // Home, and pages where, on phones, scroll anchoring used to correct scrollY
 // by a pixel and flip the header back.
-for (const route of ['/', '/project/', '/contribute/']) {
+for (const route of ['/', '/projects/', '/contribute/']) {
   test(`the header settles in one state while scrolling slowly across the threshold (${route})`, async ({
     page,
   }) => {
@@ -1172,9 +1749,9 @@ test('linked sections land below the fixed header, not under it', async ({
   // without scroll padding each heading ended at the viewport top, 71 px of
   // it under the compact bar.
   for (const [route, id, width, height] of [
-    ['/project/', 'safeguards-title', 1440, 900],
-    ['/', 'metrics-title', 390, 844],
-    ['/project/', 'pipeline-title', 844, 390],
+    ['/projects/', 'safeguards-title', 1440, 900],
+    ['/', 'join-title', 390, 844],
+    ['/projects/', 'pipeline-title', 844, 390],
   ] as const) {
     await page.setViewportSize({ width, height });
     await page.goto(`${route}#${id}`);
@@ -1249,7 +1826,7 @@ test(
     const desktopNavFrom = 1153;
     for (const width of [737, 1025, 1152, 1153, 1280, 1392, 1393]) {
       await page.setViewportSize({ width, height: 800 });
-      await page.goto('/project/');
+      await page.goto('/projects/');
       const row = await page.evaluate(() => {
         const inner = document.querySelector('.site-header__inner')!;
         const shown = (selector: string) =>
@@ -1329,7 +1906,7 @@ test(
 );
 
 test(
-  'the Atlas nav keeps its labels on one line, GitHub on Technical docs, while the status chip loads',
+  'the Atlas nav keeps its labels on one line, GitHub level with them, while the status chip loads',
   { tag: '@desktop-chromium' },
   async ({ page }) => {
     // Hold the default map's surface, so the chip keeps its loading copy, a
@@ -1373,12 +1950,13 @@ test(
           return { bottom, lines: lines.size, top };
         };
         const links = [...nav.querySelectorAll('a')];
-        const docs = links.find(
-          (link) => link.textContent!.trim() === 'Technical docs',
+        // GitHub's text sits level with the link before it, Contact.
+        const contact = links.find(
+          (link) => link.textContent!.trim() === 'Contact',
         )!;
         const inner = document.querySelector('.site-header__inner')!;
         return {
-          docs: textBox(docs),
+          contact: textBox(contact),
           github: textBox(nav.querySelector('.github-link span')!),
           // GitHub's text is its <span>, beside the icon.
           lines: links.map(
@@ -1390,7 +1968,7 @@ test(
       expect(row.lines, label).toEqual([1, 1, 1, 1, 1]);
       for (const edge of ['top', 'bottom'] as const)
         expect(
-          Math.abs(row.github[edge] - row.docs[edge]),
+          Math.abs(row.github[edge] - row.contact[edge]),
           `${label}: text ${edge}`,
         ).toBeLessThanOrEqual(0.5);
       expect(row.overflow, label).toBeLessThanOrEqual(0);
@@ -1452,6 +2030,60 @@ test('the footer shows the full logo with a legible tagline', async ({
     (img) => (img.getBoundingClientRect().height * 43.23) / 435,
   );
   expect(taglinePx).toBeGreaterThanOrEqual(10);
+});
+
+// Design critique 3, m-5: at 320 px "Contact" stood alone above "Privacy · Cookie settings", and
+// the docs footer's three links made a small pyramid.
+test('at 320 px the footer links stack in one column, never one above two', async ({
+  page,
+}) => {
+  for (const [route, row, edge] of [
+    ['/', '.site-footer__links-row', 'left'],
+    ['/docs/system-overview/', '.docs-site-links', 'centre'],
+  ] as const)
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.goto(route);
+      const links = await page.locator(row).evaluate((element) =>
+        [...element.querySelectorAll('a, button')].map((link) => {
+          const box = link.getBoundingClientRect();
+          return {
+            name: link.textContent!.trim(),
+            top: box.top,
+            bottom: box.bottom,
+            left: box.left,
+            centre: box.left + box.width / 2,
+          };
+        }),
+      );
+      const label = `${route} at ${width} px`;
+      expect(
+        links.map(({ name }) => name),
+        label,
+      ).toEqual(['Contact', 'Privacy', 'Cookie settings']);
+      links.slice(1).forEach((link, index) => {
+        const above = links[index];
+        if (width === 390) {
+          // Room for one row: they keep it.
+          expect(Math.abs(link.top - above.top), label).toBeLessThan(1);
+          return;
+        }
+        expect(link.top, `${label}: ${link.name}`).toBeGreaterThanOrEqual(
+          above.bottom - 0.5,
+        );
+        expect(
+          Math.abs(link[edge] - above[edge]),
+          `${label}: ${link.name}`,
+        ).toBeLessThan(1);
+      });
+      // Contact is not a policy: it stays outside the Site policies nav.
+      await expect(
+        page
+          .getByRole('navigation', { name: 'Site policies' })
+          .getByRole('link', { name: 'Contact' }),
+        label,
+      ).toHaveCount(0);
+    }
 });
 
 test(
@@ -1725,67 +2357,95 @@ test(
   },
 );
 
+/**
+ * Runs in the page: each shown "genomeOS" text node under `selector` must sit
+ * in a wordmark (`.brand-name`, or Starlight's `.site-title`) set in Raleway.
+ */
+function auditBrandText(selector: string): {
+  checked: number;
+  failures: string[];
+} {
+  const failures: string[] = [];
+  let checked = 0;
+  for (const root of document.querySelectorAll(selector)) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      if (node.nodeValue?.includes('genomeOS')) {
+        const parent = node.parentElement;
+        const nonVisual = parent?.closest('script, style, title, code, pre');
+        if (
+          parent &&
+          !nonVisual &&
+          getComputedStyle(parent).display !== 'none'
+        ) {
+          checked += 1;
+          // The header wordmark is the logo image, so it has no text node.
+          const wordmark = parent.closest<HTMLElement>(
+            '.brand-name, .site-title',
+          );
+          // The GitHub mock on Contribute shows the repository's name as GitHub sets it: in
+          // .brand-name, in the mock's own type (round 2 spec §4.3.4).
+          const githubMock = wordmark?.closest('[data-graphic="work-board"]');
+          if (!wordmark) {
+            failures.push(`${parent.tagName.toLowerCase()}: missing wordmark`);
+          } else if (
+            !githubMock &&
+            !getComputedStyle(wordmark).fontFamily.includes('Raleway')
+          ) {
+            failures.push(`${parent.tagName.toLowerCase()}: wrong font`);
+          }
+        }
+      }
+      node = walker.nextNode();
+    }
+  }
+  return { checked, failures };
+}
+
 test('visible project names use the wordmark typography', async ({ page }) => {
   for (const route of brandAuditRoutes) {
     await page.goto(route);
-    const unstyled = await page.evaluate(() => {
-      const failures: string[] = [];
-      const walker = document.createTreeWalker(
-        document.body,
-        NodeFilter.SHOW_TEXT,
-      );
-      let node = walker.nextNode();
-      while (node) {
-        if (node.nodeValue?.includes('genomeOS')) {
-          const parent = node.parentElement;
-          const nonVisual = parent?.closest('script, style, title, code, pre');
-          if (
-            parent &&
-            !nonVisual &&
-            getComputedStyle(parent).display !== 'none'
-          ) {
-            // The header wordmark is the logo image, so it has no text node.
-            const wordmark = parent.closest<HTMLElement>(
-              '.brand-name, .site-title',
-            );
-            if (!wordmark) {
-              failures.push(
-                `${parent.tagName.toLowerCase()}: missing wordmark`,
-              );
-            } else if (
-              !getComputedStyle(wordmark).fontFamily.includes('Raleway')
-            ) {
-              failures.push(`${parent.tagName.toLowerCase()}: wrong font`);
-            }
-          }
-        }
-        node = walker.nextNode();
-      }
-      return failures;
-    });
-    expect(unstyled, `${route} has unstyled genomeOS text`).toEqual([]);
+    // The explorer mounts its controls, the basemap picker among them, after
+    // the load event: audit the mounted explorer, not the page before it.
+    if (route === '/app/')
+      await expect(page.locator('[data-atlas-ready="true"]')).toBeVisible({
+        timeout: 45_000,
+      });
+    const { failures } = await page.evaluate(auditBrandText, 'body');
+    expect(failures, `${route} has unstyled genomeOS text`).toEqual([]);
   }
 });
 
-test('project page labels all three capability states', async ({ page }) => {
-  await page.goto('/project/');
-  await expect(
-    page.getByRole('heading', { name: 'Available now' }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole('heading', { name: 'In active development' }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole('heading', { name: 'Future exploration' }),
-  ).toBeVisible();
-});
-
-test('working-group page links each group to issue work', async ({ page }) => {
-  await page.goto('/working-groups/');
-  await expect(
-    page.getByRole('link', { name: 'Browse matching issues' }),
-  ).toHaveCount(3);
-  await expect(page.getByText('Group forming')).toHaveCount(3);
+test('the basemap picker sets genomeOS basemap names in the wordmark', async ({
+  page,
+}) => {
+  await page.goto('/app/');
+  await expect(page.locator('[data-atlas-ready="true"]')).toBeVisible({
+    timeout: 45_000,
+  });
+  await expandExplorerSheet(page);
+  await page.locator('summary').filter({ hasText: /^Map$/ }).click();
+  // The default basemap is genomeOS Dark; the button's name stays plain text.
+  const trigger = page.getByRole('button', {
+    name: 'Choose basemap and terrain',
+  });
+  await expect(trigger.locator('strong')).toHaveText('genomeOS Dark');
+  await expect(trigger.locator('strong .brand-name')).toHaveText('genomeOS');
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Basemap and terrain' });
+  // Focusing an option shows its detail at once and drops a pending hover.
+  await dialog.getByRole('radio', { name: 'genomeOS Dark basemap' }).focus();
+  await expect(dialog.getByRole('tooltip').locator('strong')).toHaveText(
+    'genomeOS Dark',
+  );
+  // The trigger label, the detail title, the group heading and the option.
+  expect(
+    await page.evaluate(
+      auditBrandText,
+      '.atlas-earth-style__trigger, .atlas-earth-picker',
+    ),
+  ).toEqual({ checked: 4, failures: [] });
 });
 
 test('mobile navigation is a keyboard-operable disclosure', async ({
@@ -1803,11 +2463,66 @@ test('mobile navigation is a keyboard-operable disclosure', async ({
   await expect(
     page.getByRole('navigation', { name: 'Mobile navigation' }),
   ).toBeVisible();
-  await expect(
-    page
-      .getByRole('navigation', { name: 'Mobile navigation' })
-      .getByRole('link', { name: 'Technical docs' }),
-  ).toBeVisible();
+  const mobile = page.getByRole('navigation', { name: 'Mobile navigation' });
+  await expect(mobile.getByRole('link', { name: 'Docs' })).toBeVisible();
+  await expect(mobile.getByRole('link', { name: 'Contact' })).toBeVisible();
+  expect(
+    await mobile
+      .getByRole('link')
+      .evaluateAll((links) =>
+        links.map(
+          (link) => link.getAttribute('aria-label') ?? link.textContent!.trim(),
+        ),
+      ),
+  ).toEqual([
+    'Projects',
+    'Contribute',
+    'Docs',
+    'Contact',
+    'View genomeOS on GitHub',
+  ]);
+});
+
+// WCAG 2.5.8 asks 24 px, and the site's touch targets are 44 px; the Menu's links were 23 px
+// tall (design critique 3). Padding makes the target, so the Menu looks as it did.
+test('every Menu link is a 44 px target on a phone, at 390 and 320 px', async ({
+  page,
+}) => {
+  for (const [width, height] of [
+    [390, 844],
+    [320, 640],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    // /contact/ marks its own link as the current page.
+    for (const route of ['/', '/contact/']) {
+      await page.goto(route);
+      await page.locator('.mobile-nav summary').click();
+      const links = page
+        .getByRole('navigation', { name: 'Mobile navigation' })
+        .getByRole('link');
+      // Project, Contribute, Docs, Contact and GitHub.
+      await expect(links).toHaveCount(5);
+      const boxes = await links.evaluateAll((all) =>
+        all.map((link) => {
+          const box = link.getBoundingClientRect();
+          return {
+            name: link.textContent!.trim(),
+            top: box.top,
+            bottom: box.bottom,
+          };
+        }),
+      );
+      boxes.forEach(({ name, top, bottom }, index) => {
+        const label = `${name} at ${width} px on ${route}`;
+        expect(bottom - top, label).toBeGreaterThanOrEqual(44);
+        // Side by side in the list, never overlapping.
+        if (index > 0)
+          expect(top, label).toBeGreaterThanOrEqual(
+            boxes[index - 1].bottom - 0.5,
+          );
+      });
+    }
+  }
 });
 
 test('the Menu panel scrolls inside short viewports and closes on Escape or when focus leaves it', async ({
@@ -1832,6 +2547,7 @@ test('the Menu panel scrolls inside short viewports and closes on Escape or when
     await page.goto('/');
     await summary.click();
     await expect(menu).toHaveAttribute('open', '');
+    // Project, Contribute, Docs, Contact and GitHub.
     await expect(links).toHaveCount(5);
     for (const link of await links.all()) {
       const reachable = await link.evaluate((element) => {
@@ -1925,12 +2641,12 @@ test('the Menu closes on a click or focus anywhere outside it', async ({
   await expect(menu).toHaveAttribute('open', '');
 
   // And a press on one of its links still follows the link.
-  const link = panel.getByRole('link', { name: 'Working groups' });
+  const link = panel.getByRole('link', { name: 'Contribute' });
   if (isMobile) await link.tap();
   else await link.click();
-  await expect(page).toHaveURL(/\/working-groups\/$/);
+  await expect(page).toHaveURL(/\/contribute\/$/);
   await expect(page.getByRole('heading', { level: 1 })).toContainText(
-    'Choose the part of the problem',
+    'Find work that fits how you think.',
   );
 });
 
@@ -2187,21 +2903,6 @@ test('landscape phones get the shorter landing bar', async ({ page }) => {
   }
 });
 
-test('404 page offers three recovery routes', async ({ page }) => {
-  await page.goto('/404.html');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(
-    'That route is outside the atlas.',
-  );
-  const recovery = page.locator('main');
-  await expect(recovery.getByRole('link', { name: /Home/ })).toBeVisible();
-  await expect(
-    recovery.getByRole('link', { name: /Contribute/ }),
-  ).toBeVisible();
-  await expect(
-    recovery.getByRole('link', { name: /Technical docs/ }),
-  ).toBeVisible();
-});
-
 for (const route of topLevelRoutes) {
   test(`${route} does not create horizontal page scrolling`, async ({
     page,
@@ -2218,120 +2919,14 @@ for (const route of topLevelRoutes) {
   });
 }
 
-test('reduced-motion preferences disable decorative hero movement', async ({
-  page,
-}) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/');
-
-  const animationName = await page
-    .locator('.hero__image')
-    .evaluate((element) => getComputedStyle(element).animationName);
-  expect(animationName).toBe('none');
-
-  // The header still compacts, at once: no transition to animate it.
-  const header = page.locator('.site-header');
-  await expect(header).toHaveCSS('transition-duration', '0s');
-  await expect(page.locator('.site-header__inner')).toHaveCSS(
-    'transition-duration',
-    '0s',
-  );
-  await page.evaluate(() => window.scrollTo(0, 900));
-  await expect(header).toHaveClass(/site-header--compact/);
-  const box = (await header.boundingBox())!;
-  expect(Math.abs(box.y)).toBeLessThanOrEqual(1);
-  expect(box.height).toBeCloseTo(71.2, 0);
-});
-
-test('public typography keeps body and supporting text comfortably large', async ({
-  page,
-}) => {
-  await page.goto('/');
-
-  const typeSizes = await page.evaluate(() => {
-    const selectors = [
-      'body',
-      '.desktop-nav a',
-      '.section-kicker',
-      '.site-footer p',
-      '.mission-copy p',
-    ];
-    return Object.fromEntries(
-      selectors.map((selector) => [
-        selector,
-        Number.parseFloat(
-          getComputedStyle(document.querySelector(selector)!).fontSize,
-        ),
-      ]),
-    );
-  });
-
-  expect(typeSizes.body).toBeGreaterThanOrEqual(19);
-  for (const [selector, size] of Object.entries(typeSizes)) {
-    if (selector !== 'body') expect(size).toBeGreaterThanOrEqual(16);
-  }
-});
-
-test('metric digits use a common height and baseline', async ({ page }) => {
-  await page.goto('/');
-
-  const numericStyle = await page
-    .locator('.metric data')
-    .first()
-    .evaluate((element) => ({
-      family: getComputedStyle(element).fontFamily,
-      variant: getComputedStyle(element).fontVariantNumeric,
-    }));
-  expect(numericStyle.family).toContain('Figtree');
-  expect(numericStyle.variant).toContain('lining-nums');
-  expect(numericStyle.variant).toContain('tabular-nums');
-});
-
-test('multi-scale illustrations load with accessible descriptions', async ({
-  page,
-}) => {
-  await page.goto('/project/');
-  const images = page.locator('.vision-card img');
-  await expect(images).toHaveCount(3);
-  for (const image of await images.all()) {
-    await image.scrollIntoViewIfNeeded();
-    await expect(image).toHaveJSProperty('complete', true);
-    expect(await image.getAttribute('alt')).not.toBe('');
-    expect(
-      await image.evaluate((element: HTMLImageElement) => element.naturalWidth),
-    ).toBe(1536);
-  }
-});
-
 test('introduction pages avoid unexplained internal milestone codes', async ({
   page,
 }) => {
-  for (const route of ['/', '/project/', '/app/']) {
+  for (const route of ['/', '/projects/', '/app/']) {
     await page.goto(route);
     const text = await page.locator('main').innerText();
     expect(text).not.toMatch(/\bP[0-9]+\b/);
   }
-});
-
-test('application cards reveal on scroll and respond to hover', async ({
-  page,
-  isMobile,
-}) => {
-  test.skip(isMobile, 'hover movement is a pointer interaction');
-  await page.goto('/');
-
-  const card = page.locator('.application-card').first();
-  await card.scrollIntoViewIfNeeded();
-  await expect(card).toHaveClass(/is-visible/);
-  const restingTransform = await card.evaluate(
-    (element) => getComputedStyle(element).transform,
-  );
-  await card.hover();
-  await page.waitForTimeout(250);
-  const hoverTransform = await card.evaluate(
-    (element) => getComputedStyle(element).transform,
-  );
-  expect(hoverTransform).not.toBe(restingTransform);
 });
 
 test('explorer changes entity, metric, context, and elevation', async ({
@@ -3118,6 +3713,11 @@ test('explorer provides versioned downloads and gated external lookups', async (
   });
   await expandExplorerSheet(page);
 
+  const { artifact: artifactBase } = (await page
+    .locator('#atlas-data-bases')
+    .evaluate((element) => JSON.parse(element.textContent ?? 'null'))) as {
+    artifact: string;
+  };
   await page.locator('.atlas-downloads > summary').click();
   const hbs = (await readInlineCatalog(page)).artifacts.find(
     ({ id }) => id === 'hbs-rs334',
@@ -3131,7 +3731,7 @@ test('explorer provides versioned downloads and gated external lookups', async (
   ] as const) {
     await expect(page.getByRole('link', { name })).toHaveAttribute(
       'href',
-      dataHref(key, E2E_ARTIFACT_DATA_BASE),
+      dataHref(key, artifactBase),
     );
   }
 
@@ -3254,9 +3854,10 @@ test('explorer previews and opens separate surface and observation inspectors', 
   });
   const canvas = page.locator('.atlas-scene canvas').first();
   const hoverPreview = page.locator('.atlas-hover-preview');
-  const hoverNearCenter = async () => {
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
+  // Near a point on the globe: the camera target, which desktop draws in the open area beside the
+  // controls, or a cell just west of it that the inspector will not cover (#452).
+  const hoverNearCenter = async (centre: Point) => {
+    await waitForRevealWave(page);
     for (const [offsetX, offsetY] of [
       [0, 0],
       [-18, 0],
@@ -3268,16 +3869,12 @@ test('explorer previews and opens separate surface and observation inspectors', 
       [-18, 18],
       [18, 18],
     ]) {
-      await page.mouse.move(
-        box!.x + box!.width / 2 + offsetX,
-        box!.y + box!.height / 2 + offsetY,
-      );
-      if (await hoverPreview.isVisible()) return;
+      await page.mouse.move(centre.x + offsetX, centre.y + offsetY);
+      if (await shownSoon(hoverPreview)) return;
     }
   };
-  const clickNearCenter = async (inspector: Locator) => {
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
+  const clickNearCenter = async (inspector: Locator, centre: Point) => {
+    await waitForRevealWave(page);
     for (const [offsetX, offsetY] of [
       [0, 0],
       [-18, 0],
@@ -3289,11 +3886,8 @@ test('explorer previews and opens separate surface and observation inspectors', 
       [-18, 18],
       [18, 18],
     ]) {
-      await page.mouse.click(
-        box!.x + box!.width / 2 + offsetX,
-        box!.y + box!.height / 2 + offsetY,
-      );
-      if (await inspector.isVisible()) return;
+      await page.mouse.click(centre.x + offsetX, centre.y + offsetY);
+      if (await shownSoon(inspector)) return;
     }
   };
 
@@ -3309,12 +3903,14 @@ test('explorer previews and opens separate surface and observation inspectors', 
   const surfaceInspector = page.getByRole('complementary', {
     name: 'Selected map cell',
   });
-  await hoverNearCenter();
+  // The surface inspector opens in the right rail; the pointer stays on the globe beside it.
+  const besideTarget = await besideGlobeCentre(page);
+  await hoverNearCenter(besideTarget);
   await expect(hoverPreview).toContainText('Modeled estimate');
   await expect(hoverPreview).toContainText('Posterior');
   await expect(hoverPreview).toContainText('95% credible range');
   await expect(hoverPreview).toContainText('Uncertainty');
-  await clickNearCenter(surfaceInspector);
+  await clickNearCenter(surfaceInspector, besideTarget);
   await expect(surfaceInspector).toBeVisible();
   await expect(hoverPreview).toBeVisible();
   const inspectorMetrics = await surfaceInspector.evaluate((element) => ({
@@ -3391,13 +3987,15 @@ test('explorer previews and opens separate surface and observation inspectors', 
   const observationInspector = page.getByRole('complementary', {
     name: 'Selected observation',
   });
-  await hoverNearCenter();
+  // The measured point sits at the camera target.
+  const target = await globeViewCentre(page);
+  await hoverNearCenter(target);
   await expect(hoverPreview).toBeVisible();
   await expect(hoverPreview).toContainText('Allele count (AC)');
   await expect(
     hoverPreview.locator('[data-observation-color]'),
   ).toHaveAttribute('data-observation-color', /^#[0-9a-f]{6}$/);
-  await clickNearCenter(observationInspector);
+  await clickNearCenter(observationInspector, target);
   await expect(observationInspector).toBeVisible();
   await expect(observationInspector).toContainText('Allele count (AC)');
   await expect(
@@ -3422,6 +4020,237 @@ test('explorer previews and opens separate surface and observation inspectors', 
   await expect(observationInspector).toHaveCount(0);
 });
 
+/**
+ * The HbS hover preview, its detail tier held, shows `cell`'s render-tier readouts. It names no
+ * cell (#449), and `heldReadoutsOf` refuses readouts another fixture cell shares, so these name it.
+ */
+async function expectHoverOnCell(
+  hoverPreview: Locator,
+  cell: string,
+): Promise<void> {
+  const held = heldReadoutsOf('hbs-rs334', cell);
+  await expect(valueRow(hoverPreview, 'Posterior')).toHaveText(held.posterior);
+  await expect(valueRow(hoverPreview, 'Uncertainty')).toHaveText(
+    held.uncertainty,
+  );
+}
+
+test.describe(
+  'the desktop globe beside the controls panel (#452)',
+  { tag: '@desktop-chromium' },
+  () => {
+    /** Covered canvas width from the layout: the panel's right edge minus the canvas's left. */
+    const coveredWidth = (page: Page) =>
+      page.evaluate(() => {
+        const canvas = document
+          .querySelector('.atlas-scene canvas')!
+          .getBoundingClientRect();
+        const panel = document
+          .querySelector('aside.atlas-controls')!
+          .getBoundingClientRect();
+        return panel.right - canvas.left;
+      });
+    const discOffCentre = async (page: Page, expected: () => Promise<Point>) =>
+      Math.abs((await measureGlobeDisc(page)).centreX - (await expected()).x);
+
+    test('is drawn centred in the open area, and at the canvas centre while the panel is hidden', async ({
+      page,
+    }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.goto(`/app/?${GLOBE_DISC_QUERY}`);
+      await waitForSettledGlobe(page);
+      const covered = await coveredWidth(page);
+      const centre = await canvasCentre(page);
+      // The panel covers the left of the full-width canvas, and the camera target is drawn
+      // half that width right of the canvas centre, in the middle of the open area.
+      expect(covered).toBeGreaterThan(300);
+      await expect
+        .poll(() =>
+          discOffCentre(page, async () => ({
+            x: centre.x + covered / 2,
+            y: centre.y,
+          })),
+        )
+        .toBeLessThanOrEqual(4);
+      expect((await measureGlobeDisc(page)).left).toBeGreaterThan(covered);
+
+      const panel = page.locator('aside.atlas-controls');
+      await panel.evaluate((element: HTMLElement) => {
+        element.hidden = true;
+      });
+      await expect
+        .poll(() => discOffCentre(page, () => canvasCentre(page)))
+        .toBeLessThanOrEqual(4);
+      await panel.evaluate((element: HTMLElement) => {
+        element.hidden = false;
+      });
+      await expect
+        .poll(() =>
+          discOffCentre(page, async () => ({
+            x: centre.x + covered / 2,
+            y: centre.y,
+          })),
+        )
+        .toBeLessThanOrEqual(4);
+
+      // A narrower window narrows the dock (21rem below 75rem) and moves the globe with it.
+      await page.setViewportSize({ height: 720, width: 1100 });
+      await expect.poll(() => coveredWidth(page)).toBeLessThan(covered);
+      await expect
+        .poll(() => discOffCentre(page, () => globeViewCentre(page)))
+        .toBeLessThanOrEqual(4);
+    });
+
+    test('hover and click select the cell drawn under the pointer', async ({
+      page,
+    }) => {
+      test.setTimeout(120_000);
+      // Held cell values keep the hover preview on the render tier's readouts, which name the cell.
+      const detail = await delayArtifactTier(
+        page,
+        'hbs-rs334',
+        'detail',
+        Number.POSITIVE_INFINITY,
+      );
+      // A camera straight above a resolution-4 cell's centroid (the e2e grid's resolution).
+      const cell = latLngToCell(40.4407, -3.7201, 4);
+      const [lat, lon] = cellToLatLng(cell);
+      const query = new URLSearchParams({
+        heading: '0',
+        height: '1000000',
+        lat: String(lat),
+        layers: 'surface,support,context,countries',
+        lon: String(lon),
+        pitch: '-90',
+        // No measured points or their sampling radii: they would win the pick over the cell.
+        samplingAreas: 'false',
+      });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.goto(`/app/?${query}`);
+      await expect(page.locator('[data-atlas-ready="true"]')).toBeVisible({
+        timeout: 45_000,
+      });
+      const target = await globeViewCentre(page);
+      expect(target.x - (await canvasCentre(page)).x).toBeGreaterThan(150);
+
+      const hoverPreview = page.locator('.atlas-hover-preview');
+      await page.mouse.move(target.x, target.y);
+      await expectHoverOnCell(hoverPreview, cell);
+      const inspector = page.getByRole('complementary', {
+        name: 'Selected map cell',
+      });
+      const cellId = inspector
+        .locator('dt', { hasText: 'Cell ID' })
+        .locator('..')
+        .locator('dd');
+      await page.mouse.click(target.x, target.y);
+      await expect(cellId).toHaveText(cell);
+
+      detail.release();
+    });
+
+    for (const [geometry, elevation] of [
+      ['triangles', 'false'],
+      ['extruded', 'true'],
+    ] as const) {
+      test(`from 8,000 km the ${geometry} surface${elevation === 'true' ? ' at elevation' : ''} picks the cell drawn under the pointer`, async ({
+        page,
+      }) => {
+        test.setTimeout(120_000);
+        const detail = await delayArtifactTier(
+          page,
+          'hbs-rs334',
+          'detail',
+          Number.POSITIVE_INFINITY,
+        );
+        // From orbit the fixture's cells are a small patch, so a pick pass culled around the
+        // unshifted ray (thousands of km east of the pointer) would miss them; elevation reads
+        // depth through the translucent pick pass.
+        const cell = latLngToCell(40.4407, -3.7201, 4);
+        const [lat, lon] = cellToLatLng(cell);
+        const query = new URLSearchParams({
+          elevation,
+          exaggeration: '3',
+          geometry,
+          heading: '0',
+          height: '8000000',
+          lat: String(lat),
+          layers: 'surface,support,context,countries',
+          lon: String(lon),
+          pitch: '-90',
+          samplingAreas: 'false',
+        });
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await page.goto(`/app/?${query}`);
+        await expect(page.locator('[data-atlas-ready="true"]')).toBeVisible({
+          timeout: 45_000,
+        });
+        const target = await globeViewCentre(page);
+        await page.mouse.move(target.x, target.y);
+        await expectHoverOnCell(page.locator('.atlas-hover-preview'), cell);
+        await page.mouse.click(target.x, target.y);
+        await expect(
+          page
+            .getByRole('complementary', { name: 'Selected map cell' })
+            .locator('dt', { hasText: 'Cell ID' })
+            .locator('..')
+            .locator('dd'),
+        ).toHaveText(cell);
+        detail.release();
+      });
+    }
+
+    test('wheel zoom keeps the ground under the cursor there, as on a centred globe', async ({
+      page,
+    }) => {
+      test.setTimeout(120_000);
+      const detail = await delayArtifactTier(
+        page,
+        'hbs-rs334',
+        'detail',
+        Number.POSITIVE_INFINITY,
+      );
+      // Above 1,000 km Cesium zooms to the cursor by turning the globe towards its canvas centre.
+      const cell = latLngToCell(40.4407, -3.7201, 4);
+      const [lat, lon] = cellToLatLng(cell);
+      const query = new URLSearchParams({
+        heading: '0',
+        height: '4000000',
+        lat: String(lat),
+        layers: 'surface,support,context,countries',
+        lon: String(lon),
+        pitch: '-90',
+        samplingAreas: 'false',
+      });
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.goto(`/app/?${query}`);
+      await expect(page.locator('[data-atlas-ready="true"]')).toBeVisible({
+        timeout: 45_000,
+      });
+      const target = await globeViewCentre(page);
+      await page.mouse.move(target.x, target.y);
+      await expectHoverOnCell(page.locator('.atlas-hover-preview'), cell);
+      for (let notch = 0; notch < 3; notch += 1)
+        await page.mouse.wheel(0, -120);
+      // The URL takes the camera once it settles.
+      await expect
+        .poll(() => Number(new URL(page.url()).searchParams.get('height')))
+        .toBeLessThan(3_500_000);
+      const inspector = page.getByRole('complementary', {
+        name: 'Selected map cell',
+      });
+      await page.mouse.click(target.x, target.y);
+      await expect(
+        inspector
+          .locator('dt', { hasText: 'Cell ID' })
+          .locator('..')
+          .locator('dd'),
+      ).toHaveText(cell);
+      detail.release();
+    });
+  },
+);
+
 test('explorer reports unavailable WebGL with a retry action', async ({
   page,
 }) => {
@@ -3434,6 +4263,14 @@ test('explorer reports unavailable WebGL with a retry action', async ({
   await expect(
     page.getByRole('link', { name: 'Browser requirements' }),
   ).toBeVisible();
+  // The start-up failure leaves no Cesium widget, raw error panel or viewer behind.
+  await expect(page.locator('.cesium-widget-errorPanel')).toHaveCount(0);
+  await expect(page.locator('.cesium-viewer')).toHaveCount(0);
+  // Retry cannot create a context either, so the same panel comes back.
+  await page.getByRole('button', { name: 'Retry globe' }).click();
+  await expect(page.getByText('This globe needs WebGL')).toBeVisible();
+  await expect(page.locator('.cesium-widget-errorPanel')).toHaveCount(0);
+  await expect(page.locator('.cesium-viewer')).toHaveCount(0);
 });
 
 test('explorer recovers from a render-loop error through Retry globe', async ({
@@ -3446,8 +4283,8 @@ test('explorer recovers from a render-loop error through Retry globe', async ({
   // panel, and rendering stopped for good. The fast-load scene builds no Cesium PolygonGeometry,
   // so it never requests that module, and a failed terrain worker fetch fails only its tile. The
   // sky box is the same failure class: its cube-map faces are fetched from inside Scene.render once
-  // the map is ready (fast-load design §B.6.9), and Cesium rethrows a failed face load on the next
-  // frame. Aborting only the first request for one face reproduces the raw panel without the
+  // the map is ready and the borders and detail-tier steps of the post-reveal load order have
+  // settled (fast-load design §B.6.9), and Cesium rethrows a failed face load on the next frame. Aborting only the first request for one face reproduces the raw panel without the
   // Atlas render loop, and the sky box draws only in the 3-D globe view.
   let skyFaceRequests = 0;
   await context.route(
@@ -3511,6 +4348,13 @@ test('explorer recovers from a render-loop error through Retry globe', async ({
   expect(restored.get('entity')).toBe('g6pd-deficiency');
   expect(restored.get('metric')).toBe('post_sd');
   expect(restored.get('opacity')).toBe('0.4');
+  // The recovered globe reveals its surface as a wave again (#453).
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'done');
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName('atlas:reveal-wave').length,
+    ),
+  ).toBe(1);
   await expect(failure).toHaveCount(0);
   await expect(rawPanel).toHaveCount(0);
   expect(rawPanelSeen).toBe(false);
@@ -3596,6 +4440,11 @@ test('cold load shows observations, then the surface, then outlines and borders'
   page,
 }) => {
   test.setTimeout(90_000);
+  // Every response in arrival order, so a file fetched twice is listed twice.
+  const responses: { status: number; url: URL }[] = [];
+  page.on('response', (response) =>
+    responses.push({ status: response.status(), url: new URL(response.url()) }),
+  );
   await page.goto('/app/');
   const explorer = page.locator('.atlas-explorer');
   for (const attribute of [
@@ -3644,6 +4493,415 @@ test('cold load shows observations, then the surface, then outlines and borders'
   );
   expect(reveal.frames).toBeGreaterThan(0);
   expect(reveal.longestFrameMs).toBeGreaterThanOrEqual(0);
+
+  // The borders drawn are the compact file the catalog names (fast-load §B.10, #445); the
+  // GeoJSON is no longer served or fetched.
+  const borders = (await readInlineCatalog(page)).context_sources.find(
+    ({ id }) => id === 'natural-earth-admin-0',
+  )!.url;
+  expect(borders).toBe('ne-50m-admin-0.borders.bin');
+  const fetched = responses.filter(({ url }) => urlMatchesKey(url, borders));
+  expect(fetched.map(({ status }) => status)).toEqual([200]);
+  expect(
+    responses.filter(({ url }) => url.pathname.endsWith('.geojson')),
+  ).toEqual([]);
+});
+
+test('after the reveal, the borders load first, then the detail tier, then the starfield', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  // Fast-load design §B.6.9 (#443): each post-reveal load starts once the one before it has
+  // settled, so none shares the connection. The borders settle at their last byte, the detail tier
+  // once it is decoded.
+  const catalog = await readInlineCatalog(page);
+  const borders = contextSourceKey(
+    catalog as unknown as AtlasCatalog,
+    NATURAL_EARTH_BORDERS,
+  );
+  const detail = artifactTierKey(catalog, 'hbs-rs334', 'detail');
+  const SKY_BOX = '/cesium/Assets/Textures/SkyBox/';
+  const starts: string[] = [];
+  const failures: string[] = [];
+  const loadOf = (raw: string): string | null => {
+    const url = new URL(raw);
+    if (urlMatchesKey(url, borders)) return 'borders';
+    if (urlMatchesKey(url, detail)) return 'detail';
+    if (url.pathname.includes(SKY_BOX)) return 'starfield';
+    return null;
+  };
+  page.on('request', (request) => {
+    const load = loadOf(request.url());
+    if (load) starts.push(load);
+  });
+  page.on('requestfailed', (request) => {
+    const load = loadOf(request.url());
+    if (load) failures.push(load);
+  });
+
+  await page.goto('/app/');
+  const explorer = page.locator('.atlas-explorer');
+  await expect(explorer).toHaveAttribute('data-atlas-displayed', 'hbs-rs334', {
+    timeout: 45_000,
+  });
+  await expect
+    .poll(() => starts.includes('starfield'), { timeout: 45_000 })
+    .toBe(true);
+
+  // Request start order.
+  expect(failures).toEqual([]);
+  expect(starts.slice(0, 2)).toEqual(['borders', 'detail']);
+  expect(starts.filter((load) => load === 'borders')).toHaveLength(1);
+  expect(starts.filter((load) => load === 'detail')).toHaveLength(1);
+  expect(starts.slice(2).every((load) => load === 'starfield')).toBe(true);
+
+  // Each settles before the next starts, on the page's own clock. A resource entry appears once
+  // its response has ended.
+  const readTiming = () =>
+    page.evaluate(
+      ({ borders, detail, skyBox }) => {
+        const entries = performance.getEntriesByType(
+          'resource',
+        ) as PerformanceResourceTiming[];
+        const of = (match: (path: string) => boolean) =>
+          entries
+            .filter((entry) => match(new URL(entry.name).pathname))
+            .map((entry) => ({
+              end: entry.responseEnd,
+              start: entry.startTime,
+            }));
+        return {
+          borders: of((path) => path.endsWith(`/${borders}`)),
+          detail: of((path) => path.endsWith(`/${detail}`)),
+          skyStarts: of((path) => path.includes(skyBox)).map(
+            (entry) => entry.start,
+          ),
+          surfaceVisible:
+            performance.getEntriesByName('atlas:surface-visible')[0]
+              ?.startTime ?? null,
+        };
+      },
+      { borders, detail, skyBox: SKY_BOX },
+    );
+  // Cesium's sky box has six faces.
+  await expect
+    .poll(async () => (await readTiming()).skyStarts.length, {
+      timeout: 45_000,
+    })
+    .toBe(6);
+  const timing = await readTiming();
+  expect(timing.borders).toHaveLength(1);
+  expect(timing.detail).toHaveLength(1);
+  expect(timing.surfaceVisible).not.toBeNull();
+  expect(timing.surfaceVisible!).toBeLessThanOrEqual(timing.borders[0].start);
+  expect(timing.borders[0].end).toBeLessThanOrEqual(timing.detail[0].start);
+  expect(timing.detail[0].end).toBeLessThanOrEqual(
+    Math.min(...timing.skyStarts),
+  );
+  // The order releases the next load at the borders' last byte, while their time-sliced drawing
+  // carries on (§B.6.9), so context-ready has no fixed bound relative to the sky box. At 6× CPU it
+  // lands ~6 s after the first face starts, so wait for it like every other milestone.
+  await expect(explorer).toHaveAttribute('data-atlas-context-ready', 'true', {
+    timeout: 45_000,
+  });
+  await expect(explorer).toHaveAttribute('data-atlas-values-ready', 'true', {
+    timeout: 45_000,
+  });
+});
+
+test('the surface reveals as a wave from the view centre to the horizon (#453)', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await holdRevealWaveFromStart(page, 0);
+  await page.goto(`/app/?${SURFACE_ONLY}`);
+  const explorer = page.locator('.atlas-explorer');
+  await expect(explorer).toHaveAttribute('data-atlas-ready', 'true', {
+    timeout: 45_000,
+  });
+  // Held at its start: every chunk is added, and nothing has grown yet.
+  await expect(explorer).toHaveAttribute('data-atlas-surface-visible', 'true');
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'running');
+  await cameraAtRest(page);
+  const view = await globeView(page);
+  const before = await waveFrame(page);
+  await holdRevealWave(page, EARLY_PROGRESS);
+  const early = await waveFrame(page);
+  await holdRevealWave(page, null);
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'done');
+  await renderedFrames(page);
+  const done = await waveFrame(page);
+
+  const reading = await readWave(page, { before, done, early }, view);
+  // Early in the wave the view centre is coloured and the limb is not; after it, both are.
+  expect(reading.centreEarly).toBeGreaterThan(0);
+  expect(reading.centreDone).toBeGreaterThan(0);
+  expect(reading.far).toBeGreaterThan(0);
+  expect(reading.farEarly).toBe(0);
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName('atlas:reveal-wave').length,
+    ),
+  ).toBe(1);
+});
+
+test('a dataset switch retires the old surface at once and grows the new one from the centre (#453)', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await holdRevealWaveFromStart(page, 0);
+  await page.goto(`/app/?${SURFACE_ONLY}`);
+  const explorer = page.locator('.atlas-explorer');
+  await expect(explorer).toHaveAttribute('data-atlas-ready', 'true', {
+    timeout: 45_000,
+  });
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'running');
+  await cameraAtRest(page);
+  const view = await globeView(page);
+  const empty = await waveFrame(page);
+  await holdRevealWave(page, null);
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'done');
+  await renderedFrames(page);
+  const hbs = await waveFrame(page);
+
+  await holdRevealWave(page, 0);
+  await chooseAtlasMap(page, 'g6pd-deficiency');
+  await expect(explorer).toHaveAttribute(
+    'data-atlas-active',
+    'g6pd-deficiency',
+    { timeout: 45_000 },
+  );
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'running');
+  await expect(
+    page.locator('[role="option"][data-map-id="g6pd-deficiency"]'),
+  ).toBeHidden();
+  await renderedFrames(page);
+  const before = await waveFrame(page);
+  // At the commit the old surface is gone: none of HbS shows, near the centre or the limb.
+  const gone = await readWave(
+    page,
+    { before: empty, done: hbs, early: before },
+    view,
+  );
+  expect(gone.centreDone).toBeGreaterThan(0);
+  expect(gone.far).toBeGreaterThan(0);
+  expect(gone.centreEarly).toBe(0);
+  expect(gone.farEarly).toBe(0);
+
+  await holdRevealWave(page, EARLY_PROGRESS);
+  const early = await waveFrame(page);
+  await holdRevealWave(page, null);
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'done');
+  await renderedFrames(page);
+  const done = await waveFrame(page);
+  const reading = await readWave(page, { before, done, early }, view);
+  expect(reading.centreEarly).toBeGreaterThan(0);
+  expect(reading.far).toBeGreaterThan(0);
+  expect(reading.farEarly).toBe(0);
+});
+
+test('reduced motion shows the whole surface at once, with no wave (#453)', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  // A wave would stand at nothing for the whole test.
+  await holdRevealWaveFromStart(page, 0);
+  await page.addInitScript(() => {
+    const states: string[] = [];
+    (window as Window & { __atlasWaveStates?: string[] }).__atlasWaveStates =
+      states;
+    new MutationObserver(() => {
+      const explorer = document.querySelector('.atlas-explorer');
+      const state = explorer?.getAttribute('data-atlas-wave');
+      if (state && states.at(-1) !== state) states.push(state);
+    }).observe(document, {
+      attributeFilter: ['data-atlas-wave'],
+      attributes: true,
+      subtree: true,
+    });
+  });
+  const render = await delayArtifactTier(
+    page,
+    'hbs-rs334',
+    'render',
+    Number.POSITIVE_INFINITY,
+  );
+  await page.goto(`/app/?${SURFACE_ONLY}`);
+  const explorer = page.locator('.atlas-explorer');
+  await expect.poll(() => render.hits(), { timeout: 30_000 }).toBe(1);
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'pending');
+  await cameraAtRest(page);
+  const view = await globeView(page);
+  const before = await waveFrame(page);
+
+  render.release();
+  await expect(explorer).toHaveAttribute('data-atlas-ready', 'true', {
+    timeout: 45_000,
+  });
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'done');
+  await renderedFrames(page);
+  const shown = await waveFrame(page);
+  const reading = await readWave(
+    page,
+    { before, done: shown, early: shown },
+    view,
+  );
+  expect(reading.centreEarly).toBeGreaterThan(0);
+  expect(reading.far).toBeGreaterThan(0);
+  expect(reading.farEarly).toBe(reading.far);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as Window & { __atlasWaveStates?: string[] }).__atlasWaveStates,
+    ),
+  ).toEqual(['pending', 'done']);
+  expect(
+    await page.evaluate(
+      () => performance.getEntriesByName('atlas:reveal-wave').length,
+    ),
+  ).toBe(0);
+});
+
+/** Early enough that the ring is well inside "far" even when the wave runs to the horizon. */
+const UNREACHED_PROGRESS = 0.2;
+
+test('hexagons the wave has not reached cannot be hovered (#453)', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(
+    isMobile,
+    'coordinate-sensitive canvas picking is covered in the desktop project',
+  );
+  test.setTimeout(120_000);
+  // Close enough for hexagons several pixels wide. The cold reveal runs at the home view, so
+  // this wave is a dataset switch's, started once the camera has flown in.
+  await page.goto(`/app/?${cellCamera(4_000_000, { geometry: 'hexagons' })}`);
+  const explorer = page.locator('.atlas-explorer');
+  await expect(explorer).toHaveAttribute('data-atlas-ready', 'true', {
+    timeout: 45_000,
+  });
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'done');
+  await cameraAtRest(page);
+  await holdRevealWave(page, 0);
+  await chooseAtlasMap(page, 'g6pd-deficiency');
+  await expect(explorer).toHaveAttribute(
+    'data-atlas-active',
+    'g6pd-deficiency',
+    { timeout: 45_000 },
+  );
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'running');
+  await expect(
+    page.locator('[role="option"][data-map-id="g6pd-deficiency"]'),
+  ).toBeHidden();
+  await renderedFrames(page);
+  const box = (await page
+    .locator('.atlas-scene canvas')
+    .first()
+    .boundingBox())!;
+  // The globe fills this view; "far" is half way from the centre to a corner. The wave starts
+  // where the view ray meets the globe, which desktop draws in the open area beside the controls
+  // (#452).
+  const view = {
+    centre: await globeViewCentre(page),
+    farFrom: Math.hypot(box.width, box.height) / 4,
+    near: 3,
+  };
+  const before = await waveFrame(page);
+  // Nearly at its end the wave has grown every visible hexagon (stepping back is test-only).
+  await holdRevealWave(page, 0.9999);
+  const grown = await waveFrame(page);
+  // On desktop the drawn view axis sits 234 px right of the canvas centre (#452). By the
+  // camera's geometry, at 4,000 km the canvas's left edge, under the controls panel, then shows
+  // sky past the limb, so the wave runs to the horizon (about 53°, drawn about 860 px from the
+  // view axis) instead of the view's edge (about 30°). The wave is timed on screen (#453,
+  // 2026-10-14): at 20% its leading edge lies about 230 px out, well inside "far" (about 357 px),
+  // and the centre hexagon is fully grown.
+  await holdRevealWave(page, UNREACHED_PROGRESS);
+  const early = await waveFrame(page);
+  const reading = await readWave(page, { before, done: grown, early }, view);
+  expect(reading.centreEarly).toBeGreaterThan(0);
+  expect(reading.far).toBeGreaterThan(0);
+  expect(reading.farEarly).toBe(0);
+  expect(reading.farPoint).not.toBeNull();
+
+  const preview = page.locator('.atlas-hover-preview');
+  const far = reading.farPoint!;
+  await page.mouse.move(far.x, far.y);
+  await renderedFrames(page);
+  await page.waitForTimeout(500);
+  await expect(preview).toBeHidden();
+  await page.mouse.move(view.centre.x, view.centre.y);
+  await expect(preview).toBeVisible();
+
+  await holdRevealWave(page, null);
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'done');
+  await page.mouse.move(far.x, far.y);
+  await expect(preview).toBeVisible();
+});
+
+test('the cold wave runs once, and the post-reveal loads arrive during or after it (#450, #453)', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  // The wave starts with the first chunk (§B.6.7) and the load order starts the borders at
+  // surface-visible (§B.6.9). Whether they land during the wave or after it depends on how long
+  // the chunked reveal takes; either way none arrives before the wave has started, neither the
+  // borders nor the detail tier restarts it, and cell outlines are built once it has passed.
+  const catalog = await readInlineCatalog(page);
+  const borders = contextSourceKey(
+    catalog as unknown as AtlasCatalog,
+    NATURAL_EARTH_BORDERS,
+  );
+  const detail = artifactTierKey(catalog, 'hbs-rs334', 'detail');
+  await page.goto('/app/');
+  const explorer = page.locator('.atlas-explorer');
+  for (const attribute of [
+    'data-atlas-values-ready',
+    'data-atlas-context-ready',
+    'data-atlas-edges-ready',
+  ])
+    await expect(explorer).toHaveAttribute(attribute, 'true', {
+      timeout: 45_000,
+    });
+  await expect(explorer).toHaveAttribute('data-atlas-wave', 'done');
+
+  const timing = await page.evaluate(
+    ({ borders, detail }) => {
+      const resources = (key: string) =>
+        (
+          performance.getEntriesByType(
+            'resource',
+          ) as PerformanceResourceTiming[]
+        )
+          .filter((entry) => new URL(entry.name).pathname.endsWith(`/${key}`))
+          .map((entry) => ({ end: entry.responseEnd, start: entry.startTime }));
+      return {
+        borders: resources(borders),
+        detail: resources(detail),
+        edges:
+          performance.getEntriesByName('atlas:edges-ready')[0]?.startTime ??
+          null,
+        waves: performance
+          .getEntriesByName('atlas:reveal-wave')
+          .map((entry) => ({
+            end: entry.startTime + entry.duration,
+            start: entry.startTime,
+          })),
+      };
+    },
+    { borders, detail },
+  );
+  expect(timing.waves).toHaveLength(1);
+  const [wave] = timing.waves;
+  expect(timing.borders).toHaveLength(1);
+  expect(timing.detail).toHaveLength(1);
+  expect(timing.borders[0].end).toBeLessThanOrEqual(timing.detail[0].start);
+  expect(timing.borders[0].end).toBeGreaterThanOrEqual(wave.start);
+  expect(timing.detail[0].end).toBeGreaterThanOrEqual(wave.start);
+  expect(timing.edges).not.toBeNull();
+  expect(timing.edges!).toBeGreaterThanOrEqual(wave.end);
 });
 
 test('style choices in the URL reach the scene that renders them', async ({
@@ -3687,7 +4945,7 @@ test('switching dataset closes the inspector instead of keeping the old artifact
   const inspector = page.getByRole('complementary', {
     name: 'Selected map cell',
   });
-  await pointNearCanvasCentre(page, 'click', inspector);
+  await pointNearGlobeCentre(page, 'click', inspector);
   await expect(inspector).toBeVisible();
 
   await chooseAtlasMap(page, 'g6pd-deficiency');
@@ -3701,7 +4959,7 @@ test('switching dataset closes the inspector instead of keeping the old artifact
   await expect(inspector).toBeHidden();
 });
 
-const CANVAS_CENTRE_OFFSETS = [
+const GLOBE_CENTRE_OFFSETS = [
   [0, 0],
   [-18, 0],
   [18, 0],
@@ -3714,8 +4972,19 @@ const CANVAS_CENTRE_OFFSETS = [
 ] as const;
 const SUPPORT_LABEL = /observed|interpolated|Mostly model assumptions|unknown/;
 const DISPLAYED_VALUE = /\d+\.\d{2}%/;
-// Hex lookarounds, not \b: the hover preview's text is "Cell <id>" directly followed by the
-// support label ("…ffffobserved"), so there is no word boundary after the id.
+/** A readout with no "≈" in front of it; only the f64 detail tier may print one (spec §B.2). */
+const UNMARKED_VALUE = /(?<![≈\d.])\d+\.\d{2}%/;
+const EXACT_VALUE = /^\d+\.\d{2}%$/;
+const EXACT_INTERVAL = /^\d+\.\d{2}%–\d+\.\d{2}%$/;
+/** A render-tier readout in the hover: the "≈" marker, then the exact format (§B.2, amended 2026-10-13). */
+const PROVISIONAL_VALUE = /^≈\d+\.\d{2}%$/;
+/** The same in the inspector, followed by its visually hidden note for assistive technology. */
+function provisionalWithNote(state: 'loading' | 'unavailable'): RegExp {
+  return new RegExp(
+    `^≈\\d+\\.\\d{2}% \\(approximate; exact value ${state}\\)$`,
+  );
+}
+// Hex lookarounds, not \b: an id can abut neighbouring text with no word boundary between them.
 const CELL_ID = /(?<![0-9a-f])[0-9a-f]{15}(?![0-9a-f])/;
 /**
  * Every production build aborts a fetch that sends no data for this long (fast-load design §B.2).
@@ -3728,20 +4997,44 @@ const STALL_ABORT_SETTLE_MS = 2_000;
 const HELD_PAST_PRODUCTION_STALL =
   'the provider aborted the held detail tier at the production stall window (build with npm run build:e2e)';
 
-async function pointNearCanvasCentre(
+/**
+ * Points near a surface cell just west of the camera target, which desktop draws in the open area
+ * beside the controls, so the inspector that opens in the right rail never covers the pointer
+ * (#452).
+ */
+async function pointNearGlobeCentre(
   page: Page,
   action: 'move' | 'click',
   until: Locator,
 ): Promise<void> {
-  const box = await page.locator('.atlas-scene canvas').first().boundingBox();
-  expect(box).not.toBeNull();
-  for (const [offsetX, offsetY] of CANVAS_CENTRE_OFFSETS) {
-    const x = box!.x + box!.width / 2 + offsetX;
-    const y = box!.y + box!.height / 2 + offsetY;
+  await waitForRevealWave(page);
+  const centre = await besideGlobeCentre(page);
+  for (const [offsetX, offsetY] of GLOBE_CENTRE_OFFSETS) {
+    const x = centre.x + offsetX;
+    const y = centre.y + offsetY;
     if (action === 'move') await page.mouse.move(x, y);
     else await page.mouse.click(x, y);
-    if (await until.isVisible()) return;
+    if (await shownSoon(until)) return;
   }
+}
+
+/** The `<dd>` of the value row labelled exactly `label`. */
+function valueRow(container: Locator, label: string): Locator {
+  return container
+    .locator('dl > div')
+    .filter({
+      has: container.page().locator('dt', {
+        hasText: new RegExp(`^${label}$`),
+      }),
+    })
+    .locator('dd');
+}
+
+/** A readout's value in hundredths of a percent, e.g. "≈12.35% (…)" → 1235. */
+async function readoutHundredths(value: Locator): Promise<number> {
+  const match = (await value.textContent())?.match(/(\d+)\.(\d{2})%/);
+  expect(match, 'a percent readout').not.toBeNull();
+  return Number(match![1]) * 100 + Number(match![2]);
 }
 
 async function openSurfaceOnlyView(page: Page): Promise<void> {
@@ -3761,7 +5054,7 @@ async function openSurfaceOnlyView(page: Page): Promise<void> {
     .not.toContain('observations');
 }
 
-test('surface hover and inspector wait for the detail tier without showing numbers', async ({
+test('surface hover and inspector show marked render values until the detail tier loads', async ({
   page,
   isMobile,
 }) => {
@@ -3785,21 +5078,47 @@ test('surface hover and inspector wait for the detail tier without showing numbe
   await expect(explorer).not.toHaveAttribute('data-atlas-values-ready', 'true');
 
   const hoverPreview = page.locator('.atlas-hover-preview');
-  await pointNearCanvasCentre(page, 'move', hoverPreview);
-  await expect(hoverPreview).toContainText('Loading cell values…');
-  // innerText: `.atlas-hover-preview` is a grid, so its <small> rows are separated by line breaks.
-  await expect(hoverPreview).toContainText(CELL_ID, { useInnerText: true });
+  await pointNearGlobeCentre(page, 'move', hoverPreview);
+  await expect(valueRow(hoverPreview, 'Posterior')).toHaveText(
+    PROVISIONAL_VALUE,
+  );
+  await expect(valueRow(hoverPreview, '95% credible range')).toHaveText(
+    'Loading…',
+  );
+  await expect(valueRow(hoverPreview, 'Uncertainty')).toHaveText(
+    PROVISIONAL_VALUE,
+  );
   await expect(hoverPreview).toContainText(SUPPORT_LABEL);
-  await expect(hoverPreview).not.toContainText(DISPLAYED_VALUE);
+  await expect(hoverPreview).not.toContainText(UNMARKED_VALUE);
 
   const inspector = page.getByRole('complementary', {
     name: 'Selected map cell',
   });
-  await pointNearCanvasCentre(page, 'click', inspector);
+  await pointNearGlobeCentre(page, 'click', inspector);
   await expect(inspector).toBeVisible();
+  await expect(valueRow(inspector, 'Posterior estimate')).toHaveText(
+    provisionalWithNote('loading'),
+  );
+  await expect(valueRow(inspector, '95% credible interval')).toHaveText(
+    'Loading…',
+  );
+  await expect(valueRow(inspector, 'Uncertainty')).toHaveText(
+    provisionalWithNote('loading'),
+  );
+  await expect(valueRow(inspector, 'Nearest measurement')).toHaveText(
+    'Loading…',
+  );
+  // The marker is what sighted readers get; the note is for assistive technology only.
+  await expect(valueRow(inspector, 'Posterior estimate')).toMatchAriaSnapshot(
+    '- definition: /^≈\\d+\\.\\d{2}% \\(approximate; exact value loading\\)$/',
+  );
+  const note = await valueRow(inspector, 'Posterior estimate')
+    .locator('.visually-hidden')
+    .boundingBox();
+  expect(note!.width * note!.height).toBeLessThanOrEqual(1);
   await expect(inspector).toContainText('Loading cell values…');
   await expect(inspector).toContainText(SUPPORT_LABEL);
-  await expect(inspector).not.toContainText(DISPLAYED_VALUE);
+  await expect(inspector).not.toContainText(UNMARKED_VALUE);
   const cellId = (await inspector.innerText()).match(CELL_ID)?.[0];
   expect(cellId).toBeDefined();
   const inspectorNode = await inspector.elementHandle();
@@ -3826,16 +5145,46 @@ test('surface hover and inspector wait for the detail tier without showing numbe
     'Loading cell values…',
   );
   expect(detail.hits(), HELD_PAST_PRODUCTION_STALL).toBe(1);
+  // The pointer has not moved since the click, so the hover and the inspector keep their cells.
+  const provisional = {
+    hoverMean: await readoutHundredths(valueRow(hoverPreview, 'Posterior')),
+    hoverSd: await readoutHundredths(valueRow(hoverPreview, 'Uncertainty')),
+    mean: await readoutHundredths(valueRow(inspector, 'Posterior estimate')),
+    sd: await readoutHundredths(valueRow(inspector, 'Uncertainty')),
+  };
   detail.release();
   await expect(explorer).toHaveAttribute('data-atlas-values-ready', 'true', {
     timeout: 30_000,
   });
-  await expect(inspector).toContainText(DISPLAYED_VALUE);
-  await expect(inspector).not.toContainText('Loading cell values…');
+  await expect(valueRow(inspector, 'Posterior estimate')).toHaveText(
+    EXACT_VALUE,
+  );
+  await expect(valueRow(inspector, '95% credible interval')).toHaveText(
+    EXACT_INTERVAL,
+  );
+  await expect(valueRow(inspector, 'Uncertainty')).toHaveText(EXACT_VALUE);
+  await expect(valueRow(inspector, 'Nearest measurement')).toHaveText(
+    /^\d+ km$/,
+  );
+  await expect(inspector).not.toContainText('≈');
+  await expect(inspector).not.toContainText('Loading');
   await expect(inspector).toContainText(cellId!);
   expect(await inspectorNode!.evaluate((node) => node.isConnected)).toBe(true);
-  await expect(hoverPreview).toContainText('95% credible range');
-  await expect(hoverPreview).toContainText(DISPLAYED_VALUE);
+  await expect(valueRow(hoverPreview, 'Posterior')).toHaveText(EXACT_VALUE);
+  await expect(valueRow(hoverPreview, '95% credible range')).toHaveText(
+    EXACT_INTERVAL,
+  );
+  await expect(valueRow(hoverPreview, 'Uncertainty')).toHaveText(EXACT_VALUE);
+  await expect(hoverPreview).not.toContainText('≈');
+  // Each provisional readout was its cell's float32 value: at most one unit off in the last digit.
+  const exact = {
+    hoverMean: await readoutHundredths(valueRow(hoverPreview, 'Posterior')),
+    hoverSd: await readoutHundredths(valueRow(hoverPreview, 'Uncertainty')),
+    mean: await readoutHundredths(valueRow(inspector, 'Posterior estimate')),
+    sd: await readoutHundredths(valueRow(inspector, 'Uncertainty')),
+  };
+  for (const key of Object.keys(exact) as (keyof typeof exact)[])
+    expect(Math.abs(exact[key] - provisional[key]), key).toBeLessThanOrEqual(1);
   expect(detail.hits()).toBe(1);
   expect(pageErrors).toEqual([]);
 });
@@ -3860,11 +5209,23 @@ test('surface values report an unavailable detail tier and recover on retry', as
   const inspector = page.getByRole('complementary', {
     name: 'Selected map cell',
   });
-  await pointNearCanvasCentre(page, 'click', inspector);
+  await pointNearGlobeCentre(page, 'click', inspector);
   await expect(inspector).toContainText('Cell values unavailable', {
     timeout: 20_000,
   });
-  await expect(inspector).not.toContainText(DISPLAYED_VALUE);
+  await expect(valueRow(inspector, 'Posterior estimate')).toHaveText(
+    provisionalWithNote('unavailable'),
+  );
+  await expect(valueRow(inspector, '95% credible interval')).toHaveText(
+    'Unavailable',
+  );
+  await expect(valueRow(inspector, 'Uncertainty')).toHaveText(
+    provisionalWithNote('unavailable'),
+  );
+  await expect(valueRow(inspector, 'Nearest measurement')).toHaveText(
+    'Unavailable',
+  );
+  await expect(inspector).not.toContainText(UNMARKED_VALUE);
   await expect(page.locator('.atlas-explorer')).toHaveAttribute(
     'data-atlas-ready',
     'true',
@@ -3881,7 +5242,14 @@ test('surface values report an unavailable detail tier and recover on retry', as
     'true',
     { timeout: 30_000 },
   );
+  await expect(valueRow(inspector, 'Posterior estimate')).toHaveText(
+    EXACT_VALUE,
+  );
+  await expect(valueRow(inspector, '95% credible interval')).toHaveText(
+    EXACT_INTERVAL,
+  );
   await expect(inspector).toContainText(DISPLAYED_VALUE);
+  await expect(inspector).not.toContainText('≈');
   expect(pageErrors).toEqual([]);
 });
 
