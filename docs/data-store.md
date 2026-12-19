@@ -96,8 +96,10 @@ resolution-3 parent (a resolution-3 cell is its own), the columns `inferred.cell
 (§2.4). The file is zstd, in row groups of 8,192 rows that a range read can skip. `publish()`
 recomputes both parents from `h3_index` and, before it creates the directory, refuses parents that
 differ, a cell off the manifest's resolution, and a resolution coarser than 3. `read()` refuses a
-format-4 `cells.parquet` whose parents, compression or row groups are not these. Formats 1 to 3 stay
-readable as they were written, and nothing is rewritten. `inferred.cells_by_cell` v1 holds formats 1
+format-4 `cells.parquet` whose parents, compression or row groups are not these, and a format-4
+manifest without the sampling budget (`draws`, `tune`, `chains`, `target_accept`; #522), since
+no format-4 artifact was ever written without one. Formats 1 to 3 stay readable as they were
+written, without a budget where none was recorded, and nothing is rewritten. `inferred.cells_by_cell` v1 holds formats 1
 and 2 only: formats 3 and 4 store `prior_frequency_sd` per cell and wait for its contract 1.1.
 
 ## Inputs travel with outputs

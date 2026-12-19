@@ -735,7 +735,11 @@ def test_the_exporter_refuses_format_4_before_writing(export_inputs: dict[str, P
         row_group_size=artifacts.CELLS_ROW_GROUP_ROWS,
     )
     manifest_path = artifact / "manifest.json"
-    manifest_path.write_text(json.dumps({**json.loads(manifest_path.read_text()), "artifact_format": 4}))
+    # A format-4 manifest always carries the sampling budget its publisher requires (#522).
+    budget = {"draws": 1200, "tune": 1200, "chains": 4, "target_accept": 0.8}
+    manifest_path.write_text(
+        json.dumps({**json.loads(manifest_path.read_text()), "artifact_format": 4, **budget})
+    )
     assert artifacts.read(artifact)[1]["artifact_format"] == 4  # the refusal is the web's, not the reader's
     with pytest.raises(ValueError, match=r"artifact_format 4.*docs/web-data-format\.md"):
         _export(export_inputs)

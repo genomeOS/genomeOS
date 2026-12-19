@@ -38,7 +38,9 @@ floor at 199 and G6PD never mixed at all (r_hat 1.492, ESS 8 — #111). The mani
 records what NUTS was given, with no default: a publisher that cannot state its budget is
 incomplete rather than ready to publish. Artifacts published before this record existed cannot be
 back-filled, because §5 forbids rewriting them — `sampling_budget` reports those as unknown, which
-is the only honest answer about them.
+is the only honest answer about them. That allowance is for formats 1 to 3 only: format 4 has only
+ever been written by a publisher that requires the budget, so ``read`` refuses a format-4 manifest
+without one.
 """
 
 from __future__ import annotations
@@ -463,9 +465,16 @@ def _validate_current(frame: pd.DataFrame, manifest: dict, *, context: str) -> N
     if manifest.get("measurement") not in MEASUREMENTS:
         raise ValueError(f"{context}: unknown measurement {manifest.get('measurement')!r}")
     try:
-        sampling_budget(manifest)
+        budget = sampling_budget(manifest)
     except ValueError as error:
         raise ValueError(f"{context}: {error}") from error
+    # Formats 1-3 predate the record, so an absent budget there is "not recorded" (#522). Every
+    # format-4 manifest was written by a publisher that requires it, so absence is a defect.
+    if budget is None and artifact_format == 4:
+        raise ValueError(
+            f"{context}: artifact_format 4 requires the sampling budget "
+            f"{list(SAMPLING_BUDGET_FIELDS)} (#522)"
+        )
     missing = set(FORMAT_THREE_COLUMNS) - set(frame.columns)
     if missing:
         raise ValueError(f"{context}: missing format-3 columns {sorted(missing)}")

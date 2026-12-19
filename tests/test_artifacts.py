@@ -880,18 +880,34 @@ def test_a_new_manifest_refuses_an_impossible_sampling_budget(field, value):
         ArtifactManifest(**values)
 
 
-def test_an_artifact_published_before_the_budget_was_recorded_still_reads(tmp_path):
-    """§5 forbids rewriting a published artifact, so the ones already in the data store will never
-    carry a budget. They must keep reading, and report the budget as unknown rather than guess."""
-    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+def _without_the_budget(directory: Path) -> None:
     path = directory / "manifest.json"
     stored = json.loads(path.read_text())
     for field in SAMPLING_BUDGET_FIELDS:
         del stored[field]
     path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
 
+
+def test_an_artifact_published_before_the_budget_was_recorded_still_reads(tmp_path):
+    """§5 forbids rewriting a published artifact, so the ones already in the data store will never
+    carry a budget. They are format 3 or older: they must keep reading, and report the budget as
+    unknown rather than guess."""
+    directory = _hand_written_format_three(tmp_path)
+    _without_the_budget(directory)
+
     _, manifest = read(directory)
+    assert manifest["artifact_format"] == 3
     assert sampling_budget(manifest) is None
+
+
+def test_a_format_4_artifact_without_the_budget_is_refused_on_read(tmp_path):
+    """Format 4 has only ever been written by a publisher that requires the budget, so a format-4
+    manifest without one was not written by `publish`, and it is not read as "not recorded"."""
+    directory = publish(_frame(), tmp_path, manifest=_manifest(), observations=_observations())
+    _without_the_budget(directory)
+
+    with pytest.raises(ValueError, match=r"artifact_format 4 requires the sampling budget"):
+        read(directory)
 
 
 def test_a_half_recorded_sampling_budget_is_refused_on_read(tmp_path):
