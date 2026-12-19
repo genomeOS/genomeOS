@@ -144,7 +144,10 @@ export function MapStyleControls({
           </InfoTip>
         </div>
         {dayNight.note && (
-          <p className="atlas-control-note" id={controlId('atlas-day-night-lighting-note')}>
+          <p
+            className="atlas-control-note"
+            id={controlId('atlas-day-night-lighting-note')}
+          >
             {dayNight.note}
           </p>
         )}

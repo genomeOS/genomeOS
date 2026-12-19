@@ -15,6 +15,7 @@ import {
   type TerrainId,
 } from '../../atlas/earth-style-catalog';
 import type { ExplorerSceneMode } from '../../atlas/url-state';
+import { useAtlasControlId } from './AtlasScope';
 
 interface ReliefControlProps {
   disabled: boolean;
@@ -35,19 +36,20 @@ export function ReliefControl({
   view,
   onRelief,
 }: ReliefControlProps) {
+  const controlId = useAtlasControlId();
   const control = reliefControl({ relief, requested, terrain, view });
   const describedBy = [
-    control.note ? 'atlas-relief-note' : 'atlas-relief-help',
-    ...(control.warning ? ['atlas-relief-warning'] : []),
+    controlId(control.note ? 'atlas-relief-note' : 'atlas-relief-help'),
+    ...(control.warning ? [controlId('atlas-relief-warning')] : []),
   ].join(' ');
   return (
     <div className="atlas-relief">
       <div className="atlas-relief__title">
-        <label htmlFor="atlas-relief">Physical relief ×</label>
+        <label htmlFor={controlId('atlas-relief')}>Physical relief ×</label>
         <span>{relief.toFixed(1)}×</span>
       </div>
       <input
-        id="atlas-relief"
+        id={controlId('atlas-relief')}
         type="range"
         min={RELIEF_RANGE[0]}
         max={RELIEF_RANGE[1]}
@@ -59,11 +61,11 @@ export function ReliefControl({
         onChange={(event) => onRelief(Number(event.target.value))}
       />
       {control.note ? (
-        <p className="atlas-control-note" id="atlas-relief-note">
+        <p className="atlas-control-note" id={controlId('atlas-relief-note')}>
           {control.note}
         </p>
       ) : (
-        <p className="atlas-control-note" id="atlas-relief-help">
+        <p className="atlas-control-note" id={controlId('atlas-relief-help')}>
           Exaggerates the ground only, never the data.
         </p>
       )}
@@ -72,7 +74,7 @@ export function ReliefControl({
         {control.warning && (
           <p
             className="atlas-control-note atlas-control-note--warning"
-            id="atlas-relief-warning"
+            id={controlId('atlas-relief-warning')}
           >
             {control.warning}
           </p>

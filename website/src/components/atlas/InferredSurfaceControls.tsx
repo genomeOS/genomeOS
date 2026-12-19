@@ -174,7 +174,9 @@ export function InferredSurfaceControls({
               checked={state.elevation}
               disabled={draped}
               aria-describedby={
-                elevationNote ? controlId('atlas-data-height-draped') : undefined
+                elevationNote
+                  ? controlId('atlas-data-height-draped')
+                  : undefined
               }
               onChange={(event) => onElevation(event.target.checked)}
             />
@@ -205,11 +207,17 @@ export function InferredSurfaceControls({
           />
         </label>
         {elevationNote && (
-          <p className="atlas-control-note" id={controlId('atlas-data-height-draped')}>
+          <p
+            className="atlas-control-note"
+            id={controlId('atlas-data-height-draped')}
+          >
             {elevationNote}
           </p>
         )}
-        <p className="atlas-control-note" id={controlId('atlas-data-height-note')}>
+        <p
+          className="atlas-control-note"
+          id={controlId('atlas-data-height-note')}
+        >
           Scales the data values, not the ground. For mountains, use Physical
           relief × under Map.
         </p>
