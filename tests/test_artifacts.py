@@ -17,10 +17,13 @@ import pytest
 from genomeos.surfaces.artifacts import (
     ARTIFACT_COLUMNS,
     ARTIFACT_FORMAT,
+    SAMPLING_BUDGET_FIELDS,
     ArtifactManifest,
+    SamplingBudget,
     cell_table,
     publish,
     read,
+    sampling_budget,
 )
 from genomeos.surfaces.prior import PRIOR_DRAWS, PRIOR_NORMALIZATION
 
@@ -69,6 +72,10 @@ def _manifest(variant_id: str = "chr11-5227002-T-A", model_version: str = "v1") 
         target_grid_source="worldpop-1km-unconstrained",
         target_grid_version="fixture-2020",
         measurement="allele_frequency",
+        draws=1200,
+        tune=1200,
+        chains=4,
+        target_accept=0.8,
     )
 
 
@@ -250,6 +257,10 @@ def test_a_manifest_must_say_which_quantity_it_holds():
             target_grid_source="worldpop-1km-unconstrained",
             target_grid_version="fixture-2020",
             measurement="whatever",
+            draws=1200,
+            tune=1200,
+            chains=4,
+            target_accept=0.8,
         )
 
 
@@ -272,6 +283,10 @@ def test_a_new_manifest_refuses_blank_target_grid_provenance(field):
         "target_grid_source": "worldpop-1km-unconstrained",
         "target_grid_version": "fixture-2020",
         "measurement": "allele_frequency",
+        "draws": 1200,
+        "tune": 1200,
+        "chains": 4,
+        "target_accept": 0.8,
     }
     values[field] = ""
     with pytest.raises(ValueError, match=field):
@@ -316,6 +331,10 @@ def test_the_manifest_round_trips_full_float_precision(tmp_path):
         target_grid_source="worldpop-1km-unconstrained",
         target_grid_version="test",
         measurement="allele_frequency",
+        draws=1200,
+        tune=1200,
+        chains=4,
+        target_accept=0.8,
     )
     published = json.loads(manifest.to_json())
     assert published["prior_normalization"] == PRIOR_NORMALIZATION
@@ -475,3 +494,94 @@ def test_cell_table_refuses_malformed_local_prior_provider(bad_prior):
             model_version="v2",
             data_version="test",
         )
+
+
+# --- The sampling budget a surface was fitted at (§6; #522) -----------------------------------
+#
+# A published surface fitted at 400 draws and one fitted at 1,200 are indistinguishable by
+# inspection, and 400 is the budget at which HbS missed the ESS floor and G6PD never mixed
+# (#111). A manifest that cannot say which it was leaves a reader unable to judge the surface it
+# is citing, so the budget is required on write, and absent on read only for the artifacts that
+# were published before this record existed.
+
+
+def test_a_published_manifest_records_the_sampling_budget_it_was_fitted_at(tmp_path):
+    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    on_disk = json.loads((directory / "manifest.json").read_text())
+    assert on_disk["draws"] == 1200
+    assert on_disk["tune"] == 1200
+    assert on_disk["chains"] == 4
+    assert on_disk["target_accept"] == 0.8
+    assert sampling_budget(on_disk) == SamplingBudget(
+        draws=1200, tune=1200, chains=4, target_accept=0.8
+    )
+
+
+def test_a_manifest_cannot_be_written_without_a_sampling_budget():
+    """No default. A publisher that cannot say what budget it fitted at is incomplete, not ready
+    to publish — the same rule the ascertainment fields follow (§6)."""
+    values = _manifest().__dict__.copy()
+    for field in SAMPLING_BUDGET_FIELDS:
+        del values[field]
+    with pytest.raises(TypeError, match="draws"):
+        ArtifactManifest(**values)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("draws", 0),
+        ("draws", -1),
+        ("draws", 1200.0),
+        ("draws", True),
+        ("tune", 0),
+        ("chains", 0),
+        ("chains", 1.5),
+        ("target_accept", 0.0),
+        ("target_accept", 1.0),
+        ("target_accept", float("nan")),
+    ],
+)
+def test_a_new_manifest_refuses_an_impossible_sampling_budget(field, value):
+    values = _manifest().__dict__.copy()
+    values[field] = value
+    with pytest.raises(ValueError, match=field):
+        ArtifactManifest(**values)
+
+
+def test_an_artifact_published_before_the_budget_was_recorded_still_reads(tmp_path):
+    """§5 forbids rewriting a published artifact, so the ones already in the data store will never
+    carry a budget. They must keep reading, and report the budget as unknown rather than guess."""
+    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    path = directory / "manifest.json"
+    stored = json.loads(path.read_text())
+    for field in SAMPLING_BUDGET_FIELDS:
+        del stored[field]
+    path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+
+    _, manifest = read(directory)
+    assert sampling_budget(manifest) is None
+
+
+def test_a_half_recorded_sampling_budget_is_refused_on_read(tmp_path):
+    """Draws without chains answers nothing: r_hat is a between-chain statistic, so 1,200 draws
+    over one chain is not the 1,200 the project means. A partial record is refused, not read."""
+    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    path = directory / "manifest.json"
+    stored = json.loads(path.read_text())
+    del stored["chains"]
+    path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+
+    with pytest.raises(ValueError, match="chains"):
+        read(directory)
+
+
+def test_a_malformed_sampling_budget_is_refused_on_read(tmp_path):
+    directory = publish(_frame(), tmp_path, manifest=_manifest())
+    path = directory / "manifest.json"
+    stored = json.loads(path.read_text())
+    stored["draws"] = 0
+    path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
+
+    with pytest.raises(ValueError, match="draws"):
+        read(directory)

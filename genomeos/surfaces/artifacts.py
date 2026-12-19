@@ -19,13 +19,23 @@ of values alone would strip exactly the column that makes the surface honest.
 
 Written with ``partition_cols=["variant_id"]`` so one variant can be published, superseded or
 withdrawn without rewriting the others — which is what immutability requires in practice.
+
+**The sampling budget travels with the numbers too** (#522). A surface fitted at 400 draws and one
+fitted at 1,200 look identical in the parquet, and 400 is the budget at which HbS missed the ESS
+floor at 199 and G6PD never mixed at all (r_hat 1.492, ESS 8 — #111). The manifest therefore
+records what NUTS was given, with no default: a publisher that cannot state its budget is
+incomplete rather than ready to publish. Artifacts published before this record existed cannot be
+back-filled, because §5 forbids rewriting them — `sampling_budget` reports those as unknown, which
+is the only honest answer about them.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -39,6 +49,11 @@ from genomeos.surfaces.prior import PRIOR_DRAWS, PRIOR_NORMALIZATION
 #: does not understand rather than silently misreading one.
 ARTIFACT_FORMAT = 3
 READABLE_ARTIFACT_FORMATS = frozenset({1, 2, ARTIFACT_FORMAT})
+
+#: The manifest keys that together state the posterior sampling budget (§6; #522). All four or
+#: none: draws without chains answers nothing, since r_hat is a between-chain statistic and 1,200
+#: draws over one chain is not the 1,200 the project means.
+SAMPLING_BUDGET_FIELDS: tuple[str, ...] = ("draws", "tune", "chains", "target_accept")
 
 #: The quantity a cell value carries. `allele_frequency` counts chromosomes; `carrier_frequency`
 #: counts individuals and comes from copy-number-variable genes such as KIR, where there is no
@@ -77,6 +92,52 @@ def _haversine_km(lat1, lon1, lat2, lon2):
 
 
 @dataclass(frozen=True)
+class SamplingBudget:
+    """What NUTS was actually given for this fit: the four numbers §12's gate is measured on."""
+
+    draws: int
+    tune: int
+    chains: int
+    target_accept: float
+
+    def __post_init__(self) -> None:
+        for name in ("draws", "tune", "chains"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, not {value!r}")
+        if isinstance(self.target_accept, bool) or not isinstance(
+            self.target_accept, (int, float)
+        ):
+            raise ValueError(f"target_accept must be a number, not {self.target_accept!r}")
+        if not 0.0 < float(self.target_accept) < 1.0:
+            raise ValueError(
+                f"target_accept must be strictly between 0 and 1, not {self.target_accept!r}"
+            )
+
+
+def sampling_budget(manifest: Mapping[str, Any]) -> SamplingBudget | None:
+    """The budget an artifact was fitted at, or `None` when the manifest predates the record.
+
+    `None` is a real answer, and the only honest one for the artifacts published before #522:
+    §5 forbids rewriting them, so nothing can be back-filled into their manifests. A *partial*
+    record is not an answer and raises instead — see `SAMPLING_BUDGET_FIELDS`.
+    """
+    missing = [field for field in SAMPLING_BUDGET_FIELDS if field not in manifest]
+    if len(missing) == len(SAMPLING_BUDGET_FIELDS):
+        return None
+    if missing:
+        raise ValueError(
+            f"a sampling budget records all of {list(SAMPLING_BUDGET_FIELDS)}; missing {missing}"
+        )
+    return SamplingBudget(
+        draws=manifest["draws"],
+        tune=manifest["tune"],
+        chains=manifest["chains"],
+        target_accept=manifest["target_accept"],
+    )
+
+
+@dataclass(frozen=True)
 class ArtifactManifest:
     """What was published, keyed as §5 requires, so an artifact can be cited and superseded."""
 
@@ -103,6 +164,14 @@ class ArtifactManifest:
     #: nothing downstream can detect (#133). A publisher that cannot say which it holds is
     #: incomplete, not ready to publish.
     measurement: str
+    #: The posterior sampling budget this surface was fitted at (§6; #522). Required, with no
+    #: default, for the same reason as `measurement`: two surfaces fitted at 400 and 1,200 draws
+    #: are indistinguishable in the parquet, and 400 is a budget §12 would have excluded (#111).
+    #: Copy them from the fit's own `FitConfig` rather than restating them at the call site.
+    draws: int
+    tune: int
+    chains: int
+    target_accept: float
     artifact_format: int = ARTIFACT_FORMAT
 
     def __post_init__(self) -> None:
@@ -134,6 +203,12 @@ class ArtifactManifest:
             or self.prior_seed < 0
         ):
             raise ValueError("prior_seed must be a nonnegative integer")
+        SamplingBudget(
+            draws=self.draws,
+            tune=self.tune,
+            chains=self.chains,
+            target_accept=self.target_accept,
+        )
 
     def to_json(self) -> str:
         return json.dumps(self.__dict__, indent=2, sort_keys=True) + "\n"
@@ -270,6 +345,10 @@ def _validate_current(frame: pd.DataFrame, manifest: dict, *, context: str) -> N
         raise ValueError(f"{context}: prior_seed must be a nonnegative integer")
     if manifest.get("measurement") not in MEASUREMENTS:
         raise ValueError(f"{context}: unknown measurement {manifest.get('measurement')!r}")
+    try:
+        sampling_budget(manifest)
+    except ValueError as error:
+        raise ValueError(f"{context}: {error}") from error
     missing = set(ARTIFACT_COLUMNS) - set(frame.columns)
     if missing:
         raise ValueError(f"{context}: missing format-3 columns {sorted(missing)}")

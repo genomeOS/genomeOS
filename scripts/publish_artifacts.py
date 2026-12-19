@@ -232,6 +232,12 @@ def main() -> None:
             measurement=(
                 "carrier_frequency" if variant_id.startswith("kir:") else "allele_frequency"
             ),
+            # §6: the budget NUTS was actually given, read off the fit rather than restated here,
+            # so a reader can tell a 400-draw surface from a 1,200-draw one (#111, #522).
+            draws=int(fit.config.draws),
+            tune=int(fit.config.tune),
+            chains=int(fit.config.chains),
+            target_accept=float(fit.config.target_accept),
         )
         directory = publish(frame, args.out, manifest=manifest, overwrite=args.overwrite)
         size = (directory / "cells.parquet").stat().st_size / 1024
