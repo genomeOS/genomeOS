@@ -126,8 +126,11 @@ What genomeOS keeps:
   provisioning script adds a `_Default` sink exclusion for this service.
 - **Vertex AI Data Access audit logs** stay off, which is the default.
 
-The privacy page gets one ledger row that says this in plain words. The row renders only in builds
-that set `PUBLIC_ATLAS_CHAT_URL`, the same switch that shows the panel.
+The privacy page gets one ledger row, "Map assistant", that says this in plain words. The row
+renders only in builds that set `PUBLIC_ATLAS_CHAT_URL`, the same switch that shows the panel. The
+page exists only on `main`, so the row is on its own branch, `take/436-privacy`. With the row the
+page has 668 visible words against its 575 budget (573 without), so turning the assistant on also
+needs decision 8.
 
 ## 7. Cost and abuse controls
 
@@ -346,6 +349,12 @@ sets `ATLAS_CHAT_CATALOG_PATH` and `ATLAS_CHAT_ALLOWLIST_PATH`.
 6. **Same-site API:** Cloud Run domain mapping (Preview) for `api.genome-os.org`, plus DNS.
 7. **Service account role:** `roles/aiplatform.user` as specified, or a custom role with only
    `aiplatform.endpoints.predict`, which is tighter.
+8. **Privacy page:** in the change that sets `PUBLIC_ATLAS_CHAT_URL`, either raise
+   `website/tests/pages/privacy.json` `words` from 575 to about 670, or cut about 95 words
+   elsewhere. Two more points to settle then:
+   - The lead figure, "What leaves your browser", does not draw the assistant's path to Vertex AI.
+   - The lede says analytics never sends "what you view on the map", but the assistant sends the
+     open map's name to Google.
 
 ## 12. Sources (accessed 2026-12-19)
 
