@@ -141,5 +141,12 @@ def published_artifact(
         target_grid_version="test",
         measurement=measurement,
         observations=observations_record(consumed, measurement=measurement),
+        # The budget this fixture's fit was actually given (#522), read off the fit the same way
+        # scripts/publish_artifacts.py reads it, so a fixture artifact carries a real budget
+        # rather than a plausible-looking constant.
+        draws=int(fit.config.draws),
+        tune=int(fit.config.tune),
+        chains=int(fit.config.chains),
+        target_accept=float(fit.config.target_accept),
     )
     return publish(frame, root, manifest=manifest, observations=consumed)
