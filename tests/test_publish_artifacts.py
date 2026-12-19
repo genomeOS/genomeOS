@@ -76,7 +76,17 @@ G6PD = "phenotype:g6pd-deficiency"
 
 def _fit(recorded, **fields):
     """A cached fit as `publish_artifacts` reads it, whose own record of its input is `recorded`."""
-    config = SimpleNamespace(seed=7, likelihood="beta_binomial", lengthscale_sigma=0.7)
+    # Budget values deliberately unlike `FitConfig`'s defaults, and all four distinct, so the
+    # protocol test below proves the publisher reads each off the fit rather than restating one.
+    config = SimpleNamespace(
+        seed=7,
+        likelihood="beta_binomial",
+        lengthscale_sigma=0.7,
+        draws=1200,
+        tune=900,
+        chains=6,
+        target_accept=0.9,
+    )
     return SimpleNamespace(correlation_range_km=680.0, config=config, observations=recorded, **fields)
 
 
@@ -157,6 +167,9 @@ def test_publisher_records_pointwise_protocol_and_retained_fit_seed(tmp_path, mo
     assert manifest.prior_normalization == PRIOR_NORMALIZATION
     assert manifest.prior_draws == PRIOR_DRAWS
     assert manifest.prior_seed == 7
+    # §6, #522: the sampling budget comes off the fit the surface was published from.
+    assert (manifest.draws, manifest.tune, manifest.chains) == (1200, 900, 6)
+    assert manifest.target_accept == 0.9
 
 
 def test_publisher_publishes_the_table_the_fit_recorded(tmp_path, monkeypatch):

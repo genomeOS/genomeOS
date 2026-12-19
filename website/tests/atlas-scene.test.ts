@@ -38,6 +38,7 @@ import {
   countryLabelText,
 } from '../src/atlas/scene/geographic-overlay';
 import { highlightStyle } from '../src/atlas/scene/highlight-layer';
+import { horizonOccluder, labelAboveHorizon } from '../src/atlas/scene/horizon';
 import {
   buildObservationLayer,
   observationPickId,
@@ -73,6 +74,7 @@ import * as atlasScene from '../src/atlas/scene/atlas-scene';
 import { styleAtlasScene } from '../src/atlas/scene/scene-policy';
 import * as scenePolicy from '../src/atlas/scene/scene-policy';
 import { stubCesiumBrowserImageTypes } from './helpers/cesium-stubs';
+import { FakeEvent } from './helpers/scene-fakes';
 
 const baseCell: SurfaceCell = {
   dist_nearest_obs_km: 25,
@@ -309,14 +311,24 @@ describe('Cesium scene policy', () => {
     expect(countryLabelHeight(0, 0)).toBe(2_500);
   });
 
-  it('overlays visible front-side labels without exposing the far hemisphere', () => {
+  // A label skips the depth test within this distance, so the ground near it never buries it.
+  // The distance cannot stand in for the front hemisphere (owner report 2026-11-16): 3 km over the
+  // Atlas Mountains the horizon is ~374 km off for a label, and Portugal's, ~955 km off, lies well
+  // inside it. Only the horizon test hides it.
+  it('leaves the far side of the Earth to the horizon test, not the depth-test distance', () => {
     const depthTestDistance = countryLabelDepthTestDistance(1.7);
+    const camera = Cartesian3.fromDegrees(-7.5, 31, 3_000);
+    const portugal = Cartesian3.fromDegrees(-8, 39.6, countryLabelHeight(0, 0));
 
-    expect(depthTestDistance).toBeGreaterThan(0);
-    expect(depthTestDistance).toBeLessThan(Ellipsoid.WGS84.maximumRadius * 2);
     expect(depthTestDistance).toBeLessThanOrEqual(
       countryLabelDistanceForScale(1.7),
     );
+    expect(Cartesian3.distance(camera, portugal)).toBeLessThan(
+      depthTestDistance,
+    );
+    expect(
+      labelAboveHorizon(horizonOccluder(camera), { position: portugal }),
+    ).toBe(false);
   });
 
   it('attaches explicit pick kinds', () => {
@@ -804,6 +816,97 @@ describe('Cesium scene policy', () => {
       expect(group.collection.show).toBe(false);
     } finally {
       vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  // A hidden tab renders no frame, so readiness, read on postRender, cannot arrive there (RF1).
+  it('counts only visible time toward the readiness deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      let hidden = true;
+      const changes = new Set<() => void>();
+      const visibility = {
+        isHidden: () => hidden,
+        onChange(listener: () => void) {
+          changes.add(listener);
+          return () => changes.delete(listener);
+        },
+      };
+      const setHidden = (value: boolean) => {
+        hidden = value;
+        for (const listener of [...changes]) listener();
+      };
+      const group = {
+        collection: { show: true },
+        isReady: () => false,
+        readyCount: () => 0,
+        setOpacity: vi.fn(),
+      };
+      const postRender = new FakeEvent();
+      const viewer = { scene: { postRender, requestRender: vi.fn() } };
+      let settled = false;
+      const outcome = waitForReady(viewer as never, group, undefined, {
+        visibility,
+      })
+        .catch((error: Error) => error)
+        .finally(() => {
+          settled = true;
+        });
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(settled).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      setHidden(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      // Hiding again stops the window; showing the tab once more starts a whole one.
+      setHidden(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+      setHidden(false);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(settled).toBe(false);
+      expect(group.collection.show).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(outcome).resolves.toMatchObject({
+        message: 'Cesium geometry build timed out',
+      });
+      expect([changes.size, postRender.numberOfListeners]).toEqual([0, 0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends a readiness wait with an AbortError, removing its listeners and deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const abort = new AbortController();
+      const postRender = new FakeEvent();
+      const viewer = { scene: { postRender, requestRender: vi.fn() } };
+      const group = {
+        collection: { show: true },
+        isReady: () => false,
+        readyCount: () => 0,
+        setOpacity: vi.fn(),
+      };
+      const outcome = waitForReady(viewer as never, group, undefined, {
+        signal: abort.signal,
+      }).catch((error: Error) => error);
+      expect(postRender.numberOfListeners).toBe(1);
+
+      abort.abort();
+
+      await expect(outcome).resolves.toMatchObject({ name: 'AbortError' });
+      expect([postRender.numberOfListeners, vi.getTimerCount()]).toEqual([
+        0, 0,
+      ]);
+      expect(group.collection.show).toBe(true);
+      await expect(
+        waitForReady(viewer as never, group, undefined, {
+          signal: abort.signal,
+        }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(postRender.numberOfListeners).toBe(0);
+    } finally {
       vi.useRealTimers();
     }
   });

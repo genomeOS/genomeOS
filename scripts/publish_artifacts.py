@@ -303,6 +303,12 @@ def main() -> None:
             target_grid_version=population_grid.source_version,
             measurement=measurement,
             observations=observations_record(consumed, measurement=measurement),
+            # §6: the budget NUTS was actually given, read off the fit rather than restated here,
+            # so a reader can tell a 400-draw surface from a 1,200-draw one (#111, #522).
+            draws=int(fit.config.draws),
+            tune=int(fit.config.tune),
+            chains=int(fit.config.chains),
+            target_accept=float(fit.config.target_accept),
         )
         directory = publish(
             frame, args.out, manifest=manifest, observations=consumed, overwrite=args.overwrite
