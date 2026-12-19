@@ -348,7 +348,7 @@ def test_sub_micrometre_distance_noise_cannot_change_the_chosen_cells(monkeypatc
     order (which indexes the inducing field), must not move.
     """
     import genomeos.geo.h3util as h3util
-    import genomeos.surfaces.fit as fit
+    import genomeos.surfaces.inducing as inducing
 
     lat, lon, _ = _collocated_geometry()
     expected = h3_inducing_points(lat, lon, 16, reach_km=1500.0)
@@ -364,7 +364,7 @@ def test_sub_micrometre_distance_noise_cannot_change_the_chosen_cells(monkeypatc
 
     # Both distances: candidate-to-observation ranking and the maximin spacing scores.
     monkeypatch.setattr(h3util, "_haversine_km", noisy(h3util._haversine_km))
-    monkeypatch.setattr(fit, "_great_circle_km", noisy(fit._great_circle_km))
+    monkeypatch.setattr(inducing, "_great_circle_km", noisy(inducing._great_circle_km))
     assert np.array_equal(h3_inducing_points(lat, lon, 16, reach_km=1500.0), expected)
 
 
@@ -402,7 +402,7 @@ def test_an_antipodal_candidate_is_scored_by_its_true_distance_not_nan(monkeypat
     import h3
 
     import genomeos.geo.h3util as h3util
-    from genomeos.surfaces.fit import _maximin_fill
+    from genomeos.surfaces.inducing import _maximin_fill
 
     exact = h3util._haversine_km
 
@@ -435,12 +435,12 @@ def test_one_ulp_of_noise_cannot_move_the_anchor_on_balanced_data(monkeypatch, n
     Anchoring the first maximin pick on that direction let ±1 ulp in `to_unit_sphere` change
     18-20 of the 60 cells chosen here (#399). The chosen cells must not move.
     """
-    import genomeos.surfaces.fit as fit
+    import genomeos.surfaces.inducing as inducing
 
     lat, lon = _balanced_geometry()
     expected = _as_cells(h3_inducing_points(lat, lon, 60, reach_km=500.0))
 
-    exact = fit.to_unit_sphere
+    exact = inducing.to_unit_sphere
     rng = np.random.default_rng(noise_seed)
 
     def noisy(*args):
@@ -448,7 +448,7 @@ def test_one_ulp_of_noise_cannot_move_the_anchor_on_balanced_data(monkeypatch, n
         step = rng.choice([-np.inf, np.inf], size=xyz.shape)
         return np.where(rng.random(xyz.shape) < 0.5, np.nextafter(xyz, step), xyz)
 
-    monkeypatch.setattr(fit, "to_unit_sphere", noisy)
+    monkeypatch.setattr(inducing, "to_unit_sphere", noisy)
     assert _as_cells(h3_inducing_points(lat, lon, 60, reach_km=500.0)) == expected
 
 
