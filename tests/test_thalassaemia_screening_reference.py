@@ -15,9 +15,11 @@ import pandas as pd
 import pytest
 
 from genomeos.reference.thalassaemia_screening import (
+    ALIASES_PATH,
     ASSAY_CLASSES,
     COUNT_BASIS,
     DESIGN_CLASSES,
+    POPULATIONS_PATH,
     READING_LEVELS,
     VARIANT_ID,
     aliases,
@@ -150,6 +152,15 @@ def test_the_aliases_join_the_populations(targets):
     assert set(al["source"]) == {"literature"}
     assert al["label"].str.strip().ne("").all()
     assert set(al["label"]) == set(targets["place"])
+
+
+def test_the_literature_adapter_accepts_both_tables(targets):
+    """The #516 literature route reads these two files; their shape is its documented shape."""
+    from genomeos.registry.sources import literature
+
+    pops, al = literature.load(POPULATIONS_PATH, ALIASES_PATH, "0.1.0")
+    assert len(pops) == 114 and len(al) == 114
+    assert set(pops["population_id"]) == set(targets["population_id"])
 
 
 def test_reading_level_is_honest(targets):
