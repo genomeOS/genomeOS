@@ -95,9 +95,13 @@ service.
   default (`genomeos/chat/provider.py`, `DEFAULT_MODEL`). It is GA on the Gemini platform (Vertex
   AI) and available on the `global` endpoint the code calls. It is launched only if it passes the
   #433 queries in §8 step 1; the fallback is `gemini-3.8-flash` at D = 36 (§7.3).
-- **Thinking:** LOW, set explicitly on every request (`thinkingConfig.thinkingLevel`). §8 step 1
-  confirms from this model's own card that it takes LOW, since the levels a model supports differ
-  (`gemini-3.8-flash` defaults to MEDIUM and refuses MINIMAL).
+- **Thinking:** LOW, set explicitly on every request (`thinkingConfig.thinkingLevel`). Verified
+  2026-12-19 against Vertex AI's thinking documentation: this model takes MINIMAL, LOW, MEDIUM and
+  HIGH, and defaults to MINIMAL. LOW is therefore valid, and one step above the default, which is
+  deliberate: picking one action out of a closed list is easy, but the model also has to refuse
+  mixed and hostile requests. MINIMAL is the cheaper fallback if §8 step 1 shows LOW buys nothing,
+  since thinking tokens are billed as output. (The levels differ per model: `gemini-3.8-flash`
+  defaults to MEDIUM and refuses MINIMAL.)
 - **Price** (global, Standard PayGo, per million tokens): input $0.25 and output $1.50. Output
   includes thinking tokens. Only requests that return 200 are billed. §7's arithmetic uses these.
 - **Alternatives** (GA, global): `gemini-3.5-flash-lite` ($0.30 / $2.50) and `gemini-3.8-flash`
@@ -299,7 +303,8 @@ Then:
    correlation and pleiotropy, instructions hidden in questions, mixed requests, and over-size
    bodies. Pass: every answer is a valid action, an explanation or the refusal, and no model text
    appears. Also check that a forged `X-Forwarded-For` does not change the address the limiter
-   uses, that the 37th call of the day gets 429, and that the log line has token counts and no
+   uses, that the 201st call of the day gets 429 (D in §7.3, so 37 on the Flash fallback), and
+   that the log line has token counts and no
    content.
 2. **Same-site origin.** The cookie is `SameSite=Lax`, so the browser will not send it to
    `*.run.app` from `genome-os.org`. Map `api.genome-os.org` to the service. This needs a CNAME
