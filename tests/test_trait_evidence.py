@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from genomeos.evidence.api import evidence_associations
 from genomeos.evidence.policy import provenance_issues, validate_p_value
-from genomeos.evidence.query import associations, audit
+from genomeos.evidence.query import AUDIT_LIMITATIONS, associations, audit
 from genomeos.evidence.schema import EvidencePage
 from genomeos.models import Association, SourceAsset, SourceRelease
 from tests.test_api import seed
@@ -202,11 +202,14 @@ def test_http_contract_without_scientific_seed(tmp_path):
         assert response.status_code == 200
         assert response.json()["status"] == "unavailable"
         assert client.get("/v1/evidence/associations").status_code == 422
-        assert client.get("/v1/evidence/audit?limit=201").status_code == 422
-        assert client.get("/v1/evidence/audit").json()["association_count"] == 0
         page = client.get("/evidence")
         assert page.status_code == 200
         assert "Missing evidence does not mean no association" in page.text
+        # The audit aggregates every association, so it runs offline, not on a page load.
+        assert client.get("/v1/evidence/audit").status_code == 404
+        assert "/v1/evidence/audit" not in page.text
+        for limitation in AUDIT_LIMITATIONS:
+            assert f"<li>{limitation}</li>" in page.text
     finally:
         app.dependency_overrides.pop(get_session)
         engine.dispose()

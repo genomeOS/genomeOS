@@ -31,6 +31,14 @@ INTERPRETATION = (
     "Effect scale is unrecorded in this index; do not interpret beta as odds, risk, or trait units. "
     "Unknown QC remains unknown. No geographic, causal, or pleiotropy claim is made."
 )
+# What neither the index nor its audit qualifies. genomeos/static/evidence.html repeats these
+# verbatim (a test holds them equal), since the page no longer requests the audit.
+AUDIT_LIMITATIONS = (
+    "Registered metadata only: source contents and independent review are not checked.",
+    "Full summary-statistics coverage, LD and sample overlap are not qualified by this index.",
+    "Counted-allele map links and distinct-trait gene attribution are not registered.",
+    "Genetic correlation, colocalization and pleiotropy protocols are not implemented or validated.",
+)
 
 
 def associations(
@@ -199,10 +207,5 @@ def audit(session: Session, *, limit: int = 200, offset: int = 0) -> EvidenceAud
         offset=offset,
         assets=assets,
         orphan_associations=orphan,
-        limitations=[
-            "This audit checks registered metadata, not source contents or independent review.",
-            "Full summary-statistics coverage, LD and sample overlap are not qualified by this index.",
-            "Counted-allele map links and distinct-trait gene attribution are not registered.",
-            "Genetic correlation, colocalization and pleiotropy protocols are not implemented or validated.",
-        ],
+        limitations=list(AUDIT_LIMITATIONS),
     )

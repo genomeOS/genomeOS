@@ -83,11 +83,11 @@ steps 5–6 have actual evidence and validation; completing steps 1–4 does not
   browser, with explicit source refusals. It never seeds the database.
 - `GET /v1/evidence/associations`: exactly one of `variant` or `phenotype_id`,
   `limit` 1–200 and `offset`. Pagination counts examined indexed rows, including refusals.
-- `GET /v1/evidence/audit`: bounded asset inventory with total counts and limitations.
 - `python scripts/audit_trait_evidence.py --sqlite genomeos.db --out audit.json`:
-  explicit SQLite read-only connection, exclusive output creation. Audit asset pages
-  contain at most 200 entries; use `--offset` for additional pages. The snapshot under
-  `docs/audits/2026-09-15-trait-evidence-local.json` describes only this local database.
+  the registered-inventory audit, offline only: it aggregates every association, so no
+  route serves it (review of #432). Explicit SQLite read-only connection, exclusive output
+  creation. Audit asset pages contain at most 200 entries; use `--offset` for additional
+  pages. `/evidence` lists the audit's limitations statically.
 - `/app/compare/` on the website: explicitly select both real published maps. Artifact
   queries and versions round-trip in the URL. One shared provider loads the complete
   selected artifacts before renderer startup; no cell subsampling or fixture replacement.
