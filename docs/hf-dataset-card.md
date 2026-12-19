@@ -141,11 +141,18 @@ without refitting.
 ```python
 import json
 m = json.load(open(f"{path}/store/artifacts/chr11-5227002-T-A__v3__map-2026-08/manifest.json"))
-# correlation_range_km, likelihood, lengthscale_sigma, n_observations, support_counts, ...
+# correlation_range_km, likelihood, lengthscale_sigma, n_observations, support_counts,
+# draws, tune, chains, target_accept, ...
 ```
 
 A fitted correlation range is meaningless without the prior that produced it, which is why the
-manifest carries both. Artifacts are keyed `(variant_id, model_version, data_version)` and are
+manifest carries both. For the same reason it carries the **posterior sampling budget**: two
+surfaces fitted at 400 and at 1,200 draws are identical in the parquet, and only one of those
+budgets converged ([#111](https://github.com/genomeOS/genomeOS/issues/111)). The four keys are
+absent from artifacts published before that record existed — immutability (§5) forbids
+back-filling them — and their absence means the budget was not recorded, not that it was small.
+`genomeos.surfaces.artifacts.sampling_budget(manifest)` returns the budget, or `None` for those
+older artifacts. Artifacts are keyed `(variant_id, model_version, data_version)` and are
 immutable: a refit publishes alongside rather than overwriting, so an older citation keeps
 resolving.
 
