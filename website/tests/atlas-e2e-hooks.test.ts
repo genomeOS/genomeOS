@@ -1,6 +1,7 @@
 /** The e2e build's camera motion hook (fast-load design §B.8; #453), drape stats reader and
- * performance measures (terrain draping design, "Performance budget and measurement"; #483), and
- * the country labels' reader (Atlas design §11; owner report 2026-11-16). */
+ * performance measures (terrain draping design, "Performance budget and measurement"; #483), the
+ * country labels' reader (Atlas design §11; owner report 2026-11-16), and its browser SQL hook
+ * (Atlas data platform design 2026-10-18 §3.1, step 1.13). */
 import type { Label, Scene } from 'cesium';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,6 +20,7 @@ import {
   measuredGroundPass,
   measureGroundPass,
   pickLogTestHook,
+  publishBrowserSqlTestHook,
 } from '../src/atlas/e2e-hooks';
 import { observationPickId } from '../src/atlas/scene/observation-layer';
 import type { DrapeStats } from '../src/atlas/scene/types';
@@ -202,6 +204,22 @@ describe('cameraMotionTestHook', () => {
     expect(page.__atlasCameraMotion).toBe(reader);
     newer.destroy();
     expect(page.__atlasCameraMotion).toBeUndefined();
+  });
+});
+
+describe('publishBrowserSqlTestHook', () => {
+  it('publishes nothing outside the e2e build', () => {
+    const page = published();
+    vi.stubEnv('PUBLIC_ATLAS_E2E_HOOKS', '');
+    publishBrowserSqlTestHook();
+    expect(page.__atlasBrowserSql).toBeUndefined();
+  });
+
+  it('publishes an opener in the e2e build', () => {
+    const page = published();
+    vi.stubEnv('PUBLIC_ATLAS_E2E_HOOKS', '1');
+    publishBrowserSqlTestHook();
+    expect(page.__atlasBrowserSql?.open).toBeTypeOf('function');
   });
 });
 

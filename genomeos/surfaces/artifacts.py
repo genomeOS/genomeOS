@@ -25,13 +25,22 @@ exactly the table the fit consumed (``surfaces.fit_input``), and the manifest re
 size, row count, measurement and contract. ``manifest.json`` is written last, so a directory with a
 manifest is a directory whose files are all there.
 
+**Format 4** (Atlas data platform design 2026-10-18 §2.5, step 1.11) is what ``publish`` writes now:
+format 3's 15 columns plus each cell's ``h3_r0`` (its resolution-0 ancestor) and ``h3_parent_r3``
+(its resolution-3 parent, itself at resolution 3), zstd, and row groups of 8,192 rows, so a range
+read can skip data. ``publish`` recomputes the parents and refuses any that differ before it creates
+the directory, and ``read`` refuses a format-4 ``cells.parquet`` whose parents, compression or row
+groups are not these. Formats 1 to 3 stay readable as they were written.
+
 **The sampling budget travels with the numbers too** (#522). A surface fitted at 400 draws and one
 fitted at 1,200 look identical in the parquet, and 400 is the budget at which HbS missed the ESS
 floor at 199 and G6PD never mixed at all (r_hat 1.492, ESS 8 — #111). The manifest therefore
 records what NUTS was given, with no default: a publisher that cannot state its budget is
 incomplete rather than ready to publish. Artifacts published before this record existed cannot be
 back-filled, because §5 forbids rewriting them — `sampling_budget` reports those as unknown, which
-is the only honest answer about them.
+is the only honest answer about them. That allowance is for formats 1 to 3 only: format 4 has only
+ever been written by a publisher that requires the budget, so ``read`` refuses a format-4 manifest
+without one.
 """
 
 from __future__ import annotations
@@ -42,8 +51,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import h3
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from pandas.api.types import is_bool_dtype, is_complex_dtype, is_numeric_dtype
 
 from genomeos.surfaces.fit import SurfaceFit
@@ -57,9 +68,10 @@ from genomeos.surfaces.mask import MaskConfig, classify_support
 from genomeos.surfaces.prior import PRIOR_DRAWS, PRIOR_NORMALIZATION
 
 #: Bumped when the columns change. Written into the manifest so a reader can refuse an artifact it
-#: does not understand rather than silently misreading one.
-ARTIFACT_FORMAT = 3
-READABLE_ARTIFACT_FORMATS = frozenset({1, 2, ARTIFACT_FORMAT})
+#: does not understand rather than silently misreading one. Format 4 is the design's "format 2.1"
+#: (§2.5): manifests hold integers, and every reader refuses anything else.
+ARTIFACT_FORMAT = 4
+READABLE_ARTIFACT_FORMATS = frozenset({1, 2, 3, 4})
 
 #: The manifest keys that together state the posterior sampling budget (§6; #522). All four or
 #: none: draws without chains answers nothing, since r_hat is a between-chain statistic and 1,200
@@ -71,8 +83,8 @@ SAMPLING_BUDGET_FIELDS: tuple[str, ...] = ("draws", "tune", "chains", "target_ac
 #: diploid genotype to count alleles from (#133).
 MEASUREMENTS: tuple[str, ...] = ("allele_frequency", "carrier_frequency")
 
-#: §6's per-cell columns, in order.
-ARTIFACT_COLUMNS: tuple[str, ...] = (
+#: §6's per-cell columns, in order: all of format 3.
+FORMAT_THREE_COLUMNS: tuple[str, ...] = (
     "h3_index",
     "variant_id",
     "post_median",
@@ -89,6 +101,15 @@ ARTIFACT_COLUMNS: tuple[str, ...] = (
     "model_version",
     "data_version",
 )
+#: Format 4's additions (§2.5): each cell's resolution-0 ancestor and resolution-3 parent.
+H3_PARENT_COLUMNS: tuple[str, ...] = ("h3_r0", "h3_parent_r3")
+ARTIFACT_COLUMNS: tuple[str, ...] = FORMAT_THREE_COLUMNS + H3_PARENT_COLUMNS
+#: How format 4 writes ``cells.parquet`` (§2.5): zstd, and row groups an HTTP range read can skip.
+CELLS_COMPRESSION = "zstd"
+CELLS_ROW_GROUP_ROWS = 8192
+#: ``h3_parent_r3`` exists only for a cell at resolution 3 or finer.
+MIN_FORMAT_FOUR_RESOLUTION = 3
+_MAX_H3_RESOLUTION = 15
 
 _EARTH_RADIUS_KM = 6371.0088
 
@@ -196,6 +217,7 @@ class ArtifactManifest:
             or self.artifact_format != ARTIFACT_FORMAT
         ):
             raise ValueError(f"new manifests must use artifact_format {ARTIFACT_FORMAT}")
+        _require_format_four_resolution(self.resolution, context="new manifest")
         if self.measurement not in MEASUREMENTS:
             raise ValueError(
                 f"unknown measurement {self.measurement!r}; expected one of {MEASUREMENTS}"
@@ -295,6 +317,8 @@ def cell_table(
             "dist_nearest_obs_km": distance,
             "model_version": model_version,
             "data_version": data_version,
+            "h3_r0": [h3.cell_to_parent(cell, 0) for cell in h3_index],
+            "h3_parent_r3": [h3.cell_to_parent(cell, 3) for cell in h3_index],
         },
         columns=list(ARTIFACT_COLUMNS),
     )
@@ -320,8 +344,12 @@ def publish(
     carrier input is written as `carriers`/`n_individuals`, #133) and must be the ones
     `manifest.observations` names, and every row must belong to the artifact's variant. Everything
     is checked before the directory is created, and the manifest is written last.
+
+    The cells are written as format 4 (§2.5): their `h3_r0` and `h3_parent_r3` must be the ones
+    recomputed from `h3_index`, at the manifest's resolution, and the file is zstd in 8,192-row groups.
     """
     _validate_current(frame, manifest.__dict__, context="surface artifact")
+    _validate_h3_parents(frame, manifest.resolution, context="surface artifact")
     payload, record = serialize_observations(observations, measurement=manifest.measurement)
     if record != manifest.observations:
         raise ValueError(
@@ -346,7 +374,12 @@ def publish(
     # An overwritten directory loses its old manifest first, so no manifest ever describes a
     # half-written set of files.
     (directory / "manifest.json").unlink(missing_ok=True)
-    frame.to_parquet(directory / "cells.parquet", index=False)
+    frame.to_parquet(
+        directory / "cells.parquet",
+        index=False,
+        compression=CELLS_COMPRESSION,
+        row_group_size=CELLS_ROW_GROUP_ROWS,
+    )
     (directory / OBSERVATIONS_FILE).write_bytes(payload)
     (directory / "manifest.json").write_text(manifest.to_json())
     return directory
@@ -366,16 +399,20 @@ def read(directory: Path) -> tuple[pd.DataFrame, dict]:
             f"{directory} is artifact_format {artifact_format!r}; "
             f"this build reads {sorted(READABLE_ARTIFACT_FORMATS)}"
         )
+    if artifact_format == 4:
+        _require_cells_encoding(directory / "cells.parquet", context=str(directory))
     frame = pd.read_parquet(directory / "cells.parquet")
-    if artifact_format in {2, ARTIFACT_FORMAT}:
+    if artifact_format >= 2:
         for field in ("target_grid_source", "target_grid_version"):
             value = manifest.get(field)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(
                     f"{directory}: artifact_format {artifact_format} requires non-empty {field}"
                 )
-    if artifact_format == ARTIFACT_FORMAT:
+    if artifact_format >= 3:
         _validate_current(frame, manifest, context=str(directory))
+    if artifact_format == 4:
+        _validate_h3_parents(frame, manifest.get("resolution"), context=str(directory))
     return frame, manifest
 
 
@@ -405,12 +442,15 @@ def read_observations(directory: Path) -> pd.DataFrame:
 
 
 def _validate_current(frame: pd.DataFrame, manifest: dict, *, context: str) -> None:
-    """Validate format-3 normalization without changing stored binary64 values."""
+    """Validate format-3 normalization (formats 3 and 4) without changing stored binary64 values."""
+    artifact_format = manifest.get("artifact_format")
     if "prior_frequency_sd" in manifest:
-        raise ValueError(f"{context}: format 3 stores prior_frequency_sd per cell, not in manifest")
+        raise ValueError(
+            f"{context}: format {artifact_format} stores prior_frequency_sd per cell, not in manifest"
+        )
     for field in ("prior_normalization", "prior_draws", "prior_seed"):
         if field not in manifest:
-            raise ValueError(f"{context}: artifact_format 3 requires {field}")
+            raise ValueError(f"{context}: artifact_format {artifact_format} requires {field}")
     if manifest["prior_normalization"] != PRIOR_NORMALIZATION:
         raise ValueError(f"{context}: unsupported prior_normalization")
     if (
@@ -425,10 +465,17 @@ def _validate_current(frame: pd.DataFrame, manifest: dict, *, context: str) -> N
     if manifest.get("measurement") not in MEASUREMENTS:
         raise ValueError(f"{context}: unknown measurement {manifest.get('measurement')!r}")
     try:
-        sampling_budget(manifest)
+        budget = sampling_budget(manifest)
     except ValueError as error:
         raise ValueError(f"{context}: {error}") from error
-    missing = set(ARTIFACT_COLUMNS) - set(frame.columns)
+    # Formats 1-3 predate the record, so an absent budget there is "not recorded" (#522). Every
+    # format-4 manifest was written by a publisher that requires it, so absence is a defect.
+    if budget is None and artifact_format == 4:
+        raise ValueError(
+            f"{context}: artifact_format 4 requires the sampling budget "
+            f"{list(SAMPLING_BUDGET_FIELDS)} (#522)"
+        )
+    missing = set(FORMAT_THREE_COLUMNS) - set(frame.columns)
     if missing:
         raise ValueError(f"{context}: missing format-3 columns {sorted(missing)}")
     values: dict[str, np.ndarray] = {}
@@ -457,3 +504,69 @@ def _validate_current(frame: pd.DataFrame, manifest: dict, *, context: str) -> N
         )
     if not np.allclose(contraction, post_sd / prior_sd, rtol=1e-12, atol=0):
         raise ValueError(f"{context}: posterior_contraction is inconsistent with per-cell SDs")
+
+
+def _require_format_four_resolution(resolution: object, *, context: str) -> int:
+    if (
+        isinstance(resolution, bool)
+        or not isinstance(resolution, int)
+        or not MIN_FORMAT_FOUR_RESOLUTION <= resolution <= _MAX_H3_RESOLUTION
+    ):
+        raise ValueError(
+            f"{context}: resolution {resolution!r} is not an H3 resolution from "
+            f"{MIN_FORMAT_FOUR_RESOLUTION} to {_MAX_H3_RESOLUTION}; format 4's h3_parent_r3 needs "
+            f"cells at resolution {MIN_FORMAT_FOUR_RESOLUTION} or finer"
+        )
+    return resolution
+
+
+def _validate_h3_parents(frame: pd.DataFrame, resolution: int, *, context: str) -> None:
+    """Format 4: every cell is at the manifest's ``resolution``, and its ``h3_r0`` and ``h3_parent_r3``
+    are the ones recomputed from ``h3_index``, never trusted as written."""
+    resolution = _require_format_four_resolution(resolution, context=context)
+    missing = [column for column in H3_PARENT_COLUMNS if column not in frame.columns]
+    if missing:
+        raise ValueError(f"{context}: missing format-4 columns {missing}")
+    cells = frame["h3_index"].tolist()
+    off = [
+        cell
+        for cell in cells
+        if not isinstance(cell, str) or not h3.is_valid_cell(cell) or h3.get_resolution(cell) != resolution
+    ]
+    if off:
+        raise ValueError(
+            f"{context}: {len(off)} cells are not H3 cells at the manifest's resolution {resolution}, "
+            f"e.g. {off[0]!r}"
+        )
+    for column, parent_resolution in (("h3_r0", 0), ("h3_parent_r3", 3)):
+        for cell, written in zip(cells, frame[column].tolist(), strict=True):
+            expected = h3.cell_to_parent(cell, parent_resolution)
+            if written != expected:
+                raise ValueError(
+                    f"{context}: {column} of {cell} is {written!r}, not its resolution-"
+                    f"{parent_resolution} parent {expected}"
+                )
+
+
+def _require_cells_encoding(path: Path, *, context: str) -> None:
+    """Format 4: every column chunk is zstd, and every row group but the last holds 8,192 rows (the
+    last at most that), as ``publish`` writes them (§2.5)."""
+    metadata = pq.ParquetFile(path).metadata
+    sizes: list[int] = []
+    for index in range(metadata.num_row_groups):
+        group = metadata.row_group(index)
+        sizes.append(group.num_rows)
+        for column in range(group.num_columns):
+            chunk = group.column(column)
+            if chunk.compression != CELLS_COMPRESSION.upper():
+                raise ValueError(
+                    f"{context}: {path.name} column {chunk.path_in_schema} in row group {index} is "
+                    f"{chunk.compression}, not {CELLS_COMPRESSION} as format 4 requires"
+                )
+    if any(size != CELLS_ROW_GROUP_ROWS for size in sizes[:-1]) or (
+        sizes and sizes[-1] > CELLS_ROW_GROUP_ROWS
+    ):
+        raise ValueError(
+            f"{context}: {path.name} row groups hold {sizes} rows; format 4 writes {CELLS_ROW_GROUP_ROWS:,} "
+            "rows in each but the last"
+        )

@@ -66,12 +66,18 @@ from genomeos.surfaces.footprint import (
     resolve_observation_support,
     weighted_mean_probability,
 )
+from genomeos.surfaces.inducing import ANCHOR_MIN_PULL as ANCHOR_MIN_PULL
+from genomeos.surfaces.inducing import DISTANCE_TIE_DECIMALS as DISTANCE_TIE_DECIMALS
+from genomeos.surfaces.inducing import h3_inducing_points as h3_inducing_points
+from genomeos.surfaces.inducing import inducing_points as inducing_points
 from genomeos.surfaces.observation import (
     ObservationModelMetadata,
     ObservationParameters,
     SurveyQueries,
 )
 from genomeos.surfaces.prior import latent_prior_frequency_sd
+from genomeos.surfaces.sphere import _haversine_matrix
+from genomeos.surfaces.sphere import to_unit_sphere as to_unit_sphere
 
 
 class ConvergenceError(RuntimeError):
@@ -135,43 +141,6 @@ def derive_lengthscale_prior(lat: np.ndarray, lon: np.ndarray) -> tuple[float, f
     mu = float(np.log(np.sqrt(lower * upper) / EARTH_RADIUS_KM))
     sigma = float(np.log(upper / lower) / (2.0 * 1.96))
     return mu, sigma, lower, upper
-
-
-def _haversine_matrix(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
-    """Pairwise great-circle distances in km."""
-    rlat, rlon = np.radians(lat), np.radians(lon)
-    dlat = rlat[:, None] - rlat[None, :]
-    dlon = rlon[:, None] - rlon[None, :]
-    a = np.sin(dlat / 2) ** 2 + np.cos(rlat)[:, None] * np.cos(rlat)[None, :] * np.sin(dlon / 2) ** 2
-    return 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
-
-
-def _great_circle_km(lat1, lon1, lat2, lon2) -> np.ndarray:
-    """Broadcasting great-circle distance in km, clipped like `_haversine_matrix` so antipodes
-    give 20,015 km rather than NaN."""
-    rlat1, rlat2 = np.radians(lat1), np.radians(lat2)
-    a = (
-        np.sin((rlat2 - rlat1) / 2) ** 2
-        + np.cos(rlat1) * np.cos(rlat2) * np.sin(np.radians(np.subtract(lon2, lon1)) / 2) ** 2
-    )
-    return 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
-
-
-def to_unit_sphere(lat: object, lon: object) -> np.ndarray:
-    """(lat, lon) in degrees -> (x, y, z) on the unit sphere.
-
-    Chordal distance in this space is monotone in great-circle distance, so an isotropic kernel
-    here is isotropic on the Earth.
-    """
-    lat_rad = np.radians(np.asarray(lat, dtype=float))
-    lon_rad = np.radians(np.asarray(lon, dtype=float))
-    return np.column_stack(
-        [
-            np.cos(lat_rad) * np.cos(lon_rad),
-            np.cos(lat_rad) * np.sin(lon_rad),
-            np.sin(lat_rad),
-        ]
-    )
 
 
 @dataclass(frozen=True)
@@ -406,182 +375,6 @@ class SurfaceFit:
         )
 
 
-#: Inducing candidates are compared on distance rounded to this many decimals of a km (1 mm).
-#: Cells collocated with observations sit 0 to ~1e-12 km from them, and that residue is libm
-#: noise that differs by platform: ranking on it let the same config, data and seed select a
-#: different basis on macOS than on Linux (#280). 1 mm is far below any spacing on §6's ladder,
-#: so no real distance difference is erased. Rounding narrows the window for a flip to values
-#: straddling a 1 mm boundary; it cannot close it, and a tie that straddles one is still possible.
-DISTANCE_TIE_DECIMALS = 6
-
-#: Below this length the observations' mean direction on the sphere is rounding noise, not a
-#: direction, and `_maximin_fill` anchors on candidate 0 instead (#399). Real geographies sit near
-#: 0.1-1; data in exact balance gives ~1e-17.
-ANCHOR_MIN_PULL = 1e-9
-
-
-def h3_inducing_points(
-    lat: np.ndarray,
-    lon: np.ndarray,
-    n_inducing: int,
-    reach_km: float,
-) -> np.ndarray:
-    """Inducing points on the H3 geodesic sphere, promoted where observations are dense.
-
-    H3 tiles the sphere by subdividing an icosahedron, so cells are near-uniform in area and
-    there is no polar pile-up — the failure mode of a lat/lon grid, where cells collapse to
-    slivers at the poles and the model spends degrees of freedom on the Arctic. The inducing
-    points are then the same cells §6 renders.
-
-    Cells are seeded at the coarse end of §6's ladder within `reach_km` of an observation, then
-    promoted to their children where the local observation count justifies it — §7's
-    resolution-promotion rule applied to the *model* and not only to the mask.
-
-    **Selection is by distance to the nearest observation, never by H3 index order.** Truncating
-    a sorted index is geographically arbitrary: it once selected a contiguous block on a single
-    icosahedral face, putting every inducing point in the Arctic a median 8,800 km from the data
-    while looking beautifully uniform. Uniform spacing is necessary and nowhere near sufficient.
-
-    Distances are compared at `DISTANCE_TIE_DECIMALS`. Candidates clearly nearer than the
-    budget's cut are kept outright; the tier that ties *at* the cut — typically cells collocated
-    with observations, more of them than the budget — is settled by maximin spacing
-    (`_maximin_fill`), not by float noise and not by index (#280).
-    """
-    import h3
-
-    from genomeos.geo.h3util import RESOLUTION_LADDER, _haversine_km, cells_within_km
-
-    if n_inducing < 1:
-        raise ValueError(f"n_inducing must be at least 1, got {n_inducing}")
-    lat = np.asarray(lat, dtype=float)
-    lon = np.asarray(lon, dtype=float)
-    base, *finer = RESOLUTION_LADDER
-
-    cells: set[str] = set()
-    for point_lat, point_lon in zip(lat, lon, strict=True):
-        cells.update(cells_within_km(float(point_lat), float(point_lon), reach_km, base))
-
-    # Promote the cells holding the most observations: that is where finer resolution can
-    # actually be identified from the data.
-    for resolution in finer:
-        if len(cells) >= n_inducing:
-            break
-        density: dict[str, int] = {}
-        for point_lat, point_lon in zip(lat, lon, strict=True):
-            cell = h3.latlng_to_cell(float(point_lat), float(point_lon), resolution - 1)
-            density[cell] = density.get(cell, 0) + 1
-        for parent in sorted(density, key=lambda c: -density[c]):
-            if len(cells) >= n_inducing or parent not in cells:
-                continue
-            cells.discard(parent)
-            cells.update(h3.cell_to_children(parent, resolution))
-
-    centres = np.array([h3.cell_to_latlng(cell) for cell in sorted(cells)], dtype=float)
-    if len(centres) == 0:
-        raise ValueError("no H3 cells within reach of the observations")
-
-    # Rank by distance to the nearest observation and keep the closest. The order indexes the
-    # inducing field: cells nearer than the cut come first, by distance then cell id (the stable
-    # sort), and a tied tier settled below follows in maximin pick order.
-    distance = np.round(
-        _haversine_km(
-            centres[:, 0][:, None], centres[:, 1][:, None], lat[None, :], lon[None, :]
-        ).min(axis=1),
-        DISTANCE_TIE_DECIMALS,
-    )
-    order = np.argsort(distance, kind="stable")
-    if len(order) > n_inducing:
-        cut = distance[order[n_inducing - 1]]
-        nearer = order[distance[order] < cut]
-        tied = order[distance[order] == cut]
-        if len(tied) > n_inducing - len(nearer):
-            warnings.warn(
-                f"{len(tied)} candidate cells tie at {cut:.6f} km from the observations for "
-                f"{n_inducing - len(nearer)} remaining inducing points; maximin spacing chose "
-                "among them (#280). Before that rule this basis was float noise, so a refit on "
-                "this geometry may differ from one made earlier: publish it under a new "
-                "model_version.",
-                stacklevel=2,
-            )
-        picks = _maximin_fill(
-            centres[tied], centres[nearer], np.column_stack([lat, lon]), n_inducing - len(nearer)
-        )
-        order = np.concatenate([nearer, tied[picks]])
-    centres = centres[order]
-    return to_unit_sphere(centres[:, 0], centres[:, 1])
-
-
-def _maximin_fill(
-    candidates: np.ndarray, kept: np.ndarray, observations: np.ndarray, n: int
-) -> np.ndarray:
-    """Indices of `n` candidates, each picked as far as possible from every point kept so far.
-
-    All rows are `(lat, lon)` in degrees. Every candidate is equally near the data — that is why
-    they tie — so the only geographic ground left for choosing is spread: a greedy maximin pick
-    spends the remaining budget covering the most ground, the rule #267's review figure already
-    uses. With nothing kept yet, the first pick is the candidate nearest the observations' mean
-    direction on the sphere, a data-derived anchor. Data in near-exact balance has no such
-    direction: its mean is rounding noise (5.7e-17 on the 122 res-0 centres), so below
-    `ANCHOR_MIN_PULL` the anchor is candidate 0 instead. Greedy farthest-point keeps its
-    2-approximation to k-centre coverage from any start. Scores are rounded like the distances,
-    and a score still tied after that goes to the lowest candidate position — a total order among
-    places indistinguishable at 1 mm, never the selection rule.
-
-    Distances here are candidate-to-candidate, so unlike the candidate-to-observation ranking they
-    reach antipodes, where an unclipped haversine can return NaN; NaN survives `np.minimum` and
-    wins `argmax`. `_great_circle_km` clips.
-    """
-
-    def km_to_nearest(points: np.ndarray) -> np.ndarray:
-        return _great_circle_km(
-            candidates[:, 0][:, None],
-            candidates[:, 1][:, None],
-            points[:, 0][None, :],
-            points[:, 1][None, :],
-        ).min(axis=1)
-
-    available = np.ones(len(candidates), dtype=bool)
-    picks: list[int] = []
-    if len(kept):
-        nearest = km_to_nearest(kept)
-    else:
-        xyz = to_unit_sphere(candidates[:, 0], candidates[:, 1])
-        pull = to_unit_sphere(observations[:, 0], observations[:, 1]).mean(axis=0)
-        if np.linalg.norm(pull) < ANCHOR_MIN_PULL:
-            picks.append(0)
-        else:
-            off_centre_km = EARTH_RADIUS_KM * np.arctan2(
-                np.linalg.norm(np.cross(xyz, pull), axis=1), xyz @ pull
-            )
-            picks.append(int(np.argmin(np.round(off_centre_km, DISTANCE_TIE_DECIMALS))))
-        available[picks[0]] = False
-        nearest = km_to_nearest(candidates[picks])
-    while len(picks) < n:
-        score = np.where(available, np.round(nearest, DISTANCE_TIE_DECIMALS), -np.inf)
-        pick = int(np.argmax(score))
-        picks.append(pick)
-        available[pick] = False
-        nearest = np.minimum(nearest, km_to_nearest(candidates[[pick]]))
-    return np.asarray(picks, dtype=int)
-
-
-def inducing_points(x: np.ndarray, n_inducing: int, seed: int) -> np.ndarray:
-    """Choose inducing locations on the unit sphere by clustering the observations.
-
-    Clustering rather than gridding is the whole point: it puts the field's degrees of freedom
-    where measurements are, so West Africa and the Indian tribal belt get fine spacing while the
-    Pacific gets none. Centroids are re-projected onto the sphere, since the mean of points on a
-    sphere lies inside it.
-    """
-    from scipy.cluster.vq import kmeans2
-
-    n_inducing = min(n_inducing, len(x))
-    centroids, _ = kmeans2(x, n_inducing, minit="++", seed=seed, iter=40)
-    centroids = centroids[np.isfinite(centroids).all(axis=1)]
-    norms = np.linalg.norm(centroids, axis=1)
-    return centroids[norms > 0] / norms[norms > 0, None]
-
-
 def _check_convergence(idata, config: FitConfig) -> SamplerDiagnostics:
     """Raise unless every parameter mixed, naming the parameter that failed.
 
@@ -616,19 +409,52 @@ def _check_convergence(idata, config: FitConfig) -> SamplerDiagnostics:
     return diagnostics
 
 
-def fit_surface(
+@dataclass(frozen=True)
+class SurfaceModel:
+    """One variant's PyMC graph, built and not yet sampled, with what it was built from.
+
+    `fit_surface` samples exactly this graph, and a model export rebuilds it from code and the
+    posterior draws rather than unpickling it (Atlas data platform design 2026-10-18 §2.1, step
+    1.12; #471), so the two can never come from different code.
+    """
+
+    model: pm.Model = field(repr=False)
+    #: The schema-validated rows, in the row order the graph was built over.
+    observations: pd.DataFrame = field(repr=False, compare=False)
+    #: Every sampling design present, the reference first when present: β_design contrasts the rest
+    #: against the first.
+    design_levels: tuple[str, ...]
+    beta_design_applied: bool
+    beta_cohort_applied: bool
+    cohorts: tuple[str, ...]
+    #: The lengthscale prior's 95% anchors in km, or NaN when the prior was fixed.
+    lengthscale_prior_km: tuple[float, float]
+    #: Inducing points on the unit sphere, shape `(M, 3)`; `(0, 3)` under hsgp.
+    inducing: np.ndarray = field(repr=False)
+    footprint_metadata: ObservationSupportMetadata | None
+
+
+def free_variable_shapes(model: pm.Model) -> dict[str, tuple[int, ...]]:
+    """The shape of each free random variable, by its untransformed name, in the model's order.
+
+    These are what the sampler draws and the posterior holds; a deterministic such as `f`, `p` or
+    `freq_pred` is recomputed from them and is never one of them (#471).
+    """
+    shapes = model.eval_rv_shapes()
+    return {rv.name: tuple(int(size) for size in shapes[rv.name]) for rv in model.free_RVs}
+
+
+def build_surface_model(
     observations: pd.DataFrame,
-    config: FitConfig | None = None,
+    config: FitConfig,
     *,
     observation_support: ObservationSupport | None = None,
-) -> SurfaceFit:
-    """Fit one variant's frequency surface. Deterministic given `(observations, config)`.
+) -> SurfaceModel:
+    """Validate one variant's rows and build the graph `fit_surface` samples, without sampling it.
 
-    The fit keeps the validated rows it consumed (`SurfaceFit.observations`), so what it was fitted
-    to travels with it to the artifact rather than being reloaded later from a source that may have
-    changed (#45).
+    Deterministic given `(observations, config)`: k-means inducing placement, the one stochastic
+    step, takes `config.seed` (Atlas data platform design 2026-10-18 §2.1, step 1.12; #471).
     """
-    config = config or FitConfig()
     obs = OBSERVATIONS_SCHEMA.validate(observations).reset_index(drop=True)
 
     variants = obs["variant_id"].unique()
@@ -676,8 +502,6 @@ def fit_surface(
         observation_support,
     )
     support_points = None if support_weights is None else support_weights.shape[1]
-    centre = np.zeros(3)
-    scale = np.ones(3)
 
     ac = obs["ac"].to_numpy(dtype=int)
     an = obs["an"].to_numpy(dtype=int)
@@ -823,35 +647,65 @@ def fit_surface(
         pm.Deterministic("latent_logit_pred", f_pred_expr)
         pm.Deterministic("freq_pred", pm.math.invlogit(f_pred_expr))
 
-        sample_kwargs: dict[str, Any] = {
-            "draws": config.draws,
-            "tune": config.tune,
-            "chains": config.chains,
-            "random_seed": config.seed,
-            "progressbar": False,
-            # Top level, which reaches numpyro and PyMC's own NUTS alike, and is accepted
-            # alongside the `nuts` dict below on both 5.x and 6.x. Measured, not inferred:
-            # `scripts/env_report.py` reports what actually arrives at the sampler.
-            "target_accept": config.target_accept,
-        }
-        if config.nuts_sampler == "pymc":
-            # Deterministic given the seed only when chains are drawn sequentially.
-            sample_kwargs["cores"] = 1
-        else:
-            sample_kwargs["nuts_sampler"] = config.nuts_sampler
-            # chain_method="vectorized" batches every chain into one device. The default,
-            # "parallel", wants one device per chain and silently falls back to drawing them
-            # *sequentially* when there is only one — which is what a single GPU looks like, so
-            # three quarters of the available speedup was being left on the table with a warning
-            # that reads like a note about CPUs.
-            #
-            # `nuts` is the channel to pass it in, and which channel works is version-dependent
-            # rather than settled: PyMC changed how NUTS options are routed between 5.x and 6.x,
-            # and `nuts_sampler_kwargs` — which is the one that works on 5.x — is deprecated on
-            # the pinned 6.3.1 in favour of this one. Do not re-litigate that from the PyMC
-            # source, which is what produced a wrong answer in #120; run `scripts/env_report.py`,
-            # which measures where each channel actually lands in the environment you have.
-            sample_kwargs["nuts"] = {"chain_method": "vectorized"}
+    return SurfaceModel(
+        model=model,
+        observations=obs,
+        design_levels=design_levels,
+        beta_design_applied=beta_design_applied,
+        beta_cohort_applied=beta_cohort_applied,
+        cohorts=tuple(cohorts),
+        lengthscale_prior_km=(anchor_low, anchor_high),
+        inducing=inducing,
+        footprint_metadata=footprint_metadata,
+    )
+
+
+def fit_surface(
+    observations: pd.DataFrame,
+    config: FitConfig | None = None,
+    *,
+    observation_support: ObservationSupport | None = None,
+) -> SurfaceFit:
+    """Fit one variant's frequency surface. Deterministic given `(observations, config)`.
+
+    The fit keeps the validated rows it consumed (`SurfaceFit.observations`), so what it was fitted
+    to travels with it to the artifact rather than being reloaded later from a source that may have
+    changed (#45). The graph it samples is `build_surface_model`'s.
+    """
+    config = config or FitConfig()
+    built = build_surface_model(observations, config, observation_support=observation_support)
+
+    sample_kwargs: dict[str, Any] = {
+        "draws": config.draws,
+        "tune": config.tune,
+        "chains": config.chains,
+        "random_seed": config.seed,
+        "progressbar": False,
+        # Top level, which reaches numpyro and PyMC's own NUTS alike, and is accepted
+        # alongside the `nuts` dict below on both 5.x and 6.x. Measured, not inferred:
+        # `scripts/env_report.py` reports what actually arrives at the sampler.
+        "target_accept": config.target_accept,
+    }
+    if config.nuts_sampler == "pymc":
+        # Deterministic given the seed only when chains are drawn sequentially.
+        sample_kwargs["cores"] = 1
+    else:
+        sample_kwargs["nuts_sampler"] = config.nuts_sampler
+        # chain_method="vectorized" batches every chain into one device. The default,
+        # "parallel", wants one device per chain and silently falls back to drawing them
+        # *sequentially* when there is only one — which is what a single GPU looks like, so
+        # three quarters of the available speedup was being left on the table with a warning
+        # that reads like a note about CPUs.
+        #
+        # `nuts` is the channel to pass it in, and which channel works is version-dependent
+        # rather than settled: PyMC changed how NUTS options are routed between 5.x and 6.x,
+        # and `nuts_sampler_kwargs` — which is the one that works on 5.x — is deprecated on
+        # the pinned 6.3.1 in favour of this one. Do not re-litigate that from the PyMC
+        # source, which is what produced a wrong answer in #120; run `scripts/env_report.py`,
+        # which measures where each channel actually lands in the environment you have.
+        sample_kwargs["nuts"] = {"chain_method": "vectorized"}
+
+    with built.model:
         idata = pm.sample(**sample_kwargs)
 
     _check_convergence(idata, config)
@@ -861,6 +715,7 @@ def fit_surface(
     lengthscale_mean = float(idata.posterior["lengthscale"].mean())
     correlation_range_km = lengthscale_mean * EARTH_RADIUS_KM
 
+    inducing = built.inducing
     spacing_ratio = None
     if len(inducing) > 1:
         gaps = np.linalg.norm(inducing[:, None, :] - inducing[None, :, :], axis=-1)
@@ -877,29 +732,53 @@ def fit_surface(
                 stacklevel=2,
             )
 
-    return SurfaceFit(
-        variant_id=str(variants[0]),
-        config=config,
-        beta_design_applied=beta_design_applied,
-        beta_cohort_applied=beta_cohort_applied,
-        lengthscale_prior_km=(anchor_low, anchor_high),
-        design_levels=non_reference,
+    return surface_fit_from(
+        built,
+        config,
+        idata,
+        correlation_range_km=correlation_range_km,
         inducing_spacing_ratio=spacing_ratio,
+    )
+
+
+def surface_fit_from(
+    built: SurfaceModel,
+    config: FitConfig,
+    idata: Any,
+    *,
+    correlation_range_km: float,
+    inducing_spacing_ratio: float | None,
+) -> SurfaceFit:
+    """The fit of `built`'s graph under `config` (the config it was built with), given its draws.
+
+    `fit_surface` returns this after sampling, and a model export's loader after rebuilding the graph
+    from code (Atlas data platform design 2026-10-18 §2.1, step 1.12; #471). One constructor, so the
+    two can never record a fit differently.
+    """
+    return SurfaceFit(
+        variant_id=str(built.observations["variant_id"].iloc[0]),
+        config=config,
+        beta_design_applied=built.beta_design_applied,
+        beta_cohort_applied=built.beta_cohort_applied,
+        lengthscale_prior_km=built.lengthscale_prior_km,
+        design_levels=built.design_levels[1:],
+        inducing_spacing_ratio=inducing_spacing_ratio,
         correlation_range_km=correlation_range_km,
         idata=idata,
-        _model=model,
-        _centre=centre,
-        _scale=scale,
+        _model=built.model,
+        # The unit sphere needs no per-axis standardisation (see `build_surface_model`).
+        _centre=np.zeros(3),
+        _scale=np.ones(3),
         prediction_metadata=ObservationModelMetadata(
             convention="new_cohort_count_v1",
-            fitted_designs=design_levels,
-            training_cohort_ids=tuple(cohorts),
-            cohort_effect_applied=beta_cohort_applied,
+            fitted_designs=built.design_levels,
+            training_cohort_ids=built.cohorts,
+            cohort_effect_applied=built.beta_cohort_applied,
             nugget_applied=config.nugget,
             likelihood=config.likelihood,
         ),
-        footprint_metadata=footprint_metadata,
-        observations=obs,
+        footprint_metadata=built.footprint_metadata,
+        observations=built.observations,
     )
 
 
