@@ -54,8 +54,9 @@ services and no repository-local ADC file. Live model qualification is therefore
 python scripts/gcloud_repo.py run auth application-default login
 export GOOGLE_APPLICATION_CREDENTIALS="$PWD/.local/gcloud/genomeos/application_default_credentials.json"
 export ATLAS_CHAT_GCP_PROJECT=YOUR_PROJECT_ID
-export ATLAS_CHAT_SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export ATLAS_CHAT_SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
 export ATLAS_CHAT_COOKIE_SECURE=false  # loopback development only
+export ATLAS_CHAT_BUDGET_SEED=off      # loopback development only: no Cloud Monitoring read
 export ATLAS_CHAT_CATALOG_PATH="$PWD/website/public/data/atlas/catalog.json"
 export ATLAS_CHAT_ALLOWLIST_PATH="$PWD/website/src/atlas/public-artifacts.json"
 export ATLAS_CHAT_ORIGINS=http://localhost:4321
@@ -63,9 +64,20 @@ export ATLAS_CHAT_ORIGINS=http://localhost:4321
 ```
 
 Run the website with `PUBLIC_ATLAS_CHAT_URL=http://localhost:8011` and use `http://localhost:4321`
-for the website too. The panel stays disabled with an
-explicit message when this setting is absent. `ATLAS_CHAT_MODEL` defaults to `gemini-3.8-flash`;
-changing the provider model does not change admission or governance rules.
+for the website too. Without that setting the assistant renders nothing at all — no panel and no
+toggle — so a build with the assistant off ships no dead button. The toggle lives in the explorer
+controls sheet, not in a floating box over the map.
+
+`ATLAS_CHAT_MODEL` defaults to `gemini-3.1-flash-lite`. Changing the provider model does not change
+admission or governance rules, but it **does** change the cost arithmetic: the daily call budget
+(`CallLimits.per_day`, 200) is derived from that model's price, so the two move together
+([design §7.3](superpowers/specs/2026-12-19-atlas-map-assistant-design.md)).
+
+`ATLAS_CHAT_SESSION_SECRET` must be unpadded base64url decoding to at least 32 bytes; the
+provisioning script writes 48 random bytes. `ATLAS_CHAT_BUDGET_SEED` is `monitoring` in production:
+the daily budget seeds the day's spend from Cloud Monitoring so a scale-to-zero restart does not
+start it again at zero, and refuses calls for that interval when the read fails. `off` is accepted
+only with non-Secure loopback cookies.
 
 The assistant is a separate application: importing or starting it does not import SQLAlchemy,
 open a database, or call `init_db`. `GET /v1/atlas/chat/catalog` serves bounded public metadata.
@@ -101,14 +113,21 @@ Each browser profile has its own cookie; tabs in that profile share the identity
 transcripts and map state. New/expired identities clear the local conversation before a new chat.
 Cancelled or cleared requests cannot append a late response. The model receives only that request's
 question and optional browser-supplied prior questions, never a shared model conversation or session ID.
-The backend keeps no conversations, scientific records or prompt logs. Google Cloud processes the
-questions; provider retention must be assessed for the chosen project before deployment.
+The backend keeps no conversations, scientific records or prompt logs; it writes one JSON line a
+request with status, latency, model, token counts and the limiter's decision, and no question,
+address, session id or view settings. Google receives a 16-character salted hash of the session id
+as `labels.safety_identifier`, so abuse is attributable to one visitor rather than to the whole
+project. Google Cloud processes the questions; the provider's retention is assessed in design §6.
 
-The application bounds input to 24 KB, messages to 2,000 characters, history to four questions,
-one provider request per turn, output to 2,048 tokens, and a turn to 30 seconds. Process-local
-limits are two concurrent requests, 20 requests/minute globally, six/minute per browser session and
-12/minute per source address. Session limits do not use a client-selected ID; the server derives the
-identity from the verified cookie. A shared address/global budget still bounds cookie-reset abuse.
+The application bounds input to 24 KB, messages to 2,000 characters, history to four questions, the
+question and its history together to 4,000 UTF-8 bytes, the catalog sent to the model to 8 KB, one
+provider request per turn, output to 1,024 tokens including thinking, and a turn to 30 seconds.
+Process-local limits (design §7.2) are two concurrent requests, four calls a minute globally and
+per address, three a minute per session, 200 a UTC day globally and 66 a day per address. The
+address is the rightmost `X-Forwarded-For` entry, the hop Cloud Run appends, so a forged header
+cannot buy another address's budget; uvicorn's proxy headers stay off. Session limits do not use a
+client-selected ID; the server derives the identity from the verified cookie. A shared
+address/global budget still bounds cookie-reset abuse, and the daily budget survives a restart.
 These are preview limits, not distributed identity authentication. Anonymous sessions identify a
 browser profile, not a person; a stolen cookie is a bearer credential. No endpoint lists or restores
 other visitors' histories. A hosted release needs anonymous gateway rate limiting/bot protection,
@@ -139,14 +158,18 @@ python scripts/provision_atlas_chat.py --project YOUR_PROJECT_ID          # dry 
 python scripts/provision_atlas_chat.py --project YOUR_PROJECT_ID --apply  # provisions, builds, deploys
 ```
 
-It builds `Dockerfile.chat` with Cloud Build (`deploy/atlas-chat/cloudbuild.yaml`) and deploys Cloud
-Run with one instance at most and none when idle. The design's §10 lists the app changes that must
-land first.
+The assistant runs in **its own project** (design decision 2), so pass `--project` or set
+`ATLAS_CHAT_GCP_PROJECT`; the Atlas web project's own variable is not a default here, and no
+project id is stored in git. The script builds `Dockerfile.chat` with Cloud Build
+(`deploy/atlas-chat/cloudbuild.yaml`) and deploys Cloud Run with one instance at most and none when
+idle. The runtime account holds `roles/aiplatform.user` and the read-only `roles/monitoring.viewer`
+(the day's budget seed) and nothing else project-wide. The design's §10 app changes have landed.
 
 ## Verification
 
 ```bash
-.venv/bin/python -m pytest tests/test_chat.py tests/test_chat_provider.py tests/test_chat_sessions.py
+.venv/bin/python -m pytest tests/test_chat.py tests/test_chat_limits.py tests/test_chat_monitoring.py \
+  tests/test_chat_provider.py tests/test_chat_sessions.py
 cd website
 npm test -- --run tests/atlas-chat.test.ts tests/atlas-chat-rendering.test.ts tests/atlas-chat-session.test.ts
 npm run check
