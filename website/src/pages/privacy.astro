@@ -8,7 +8,8 @@
  * It opens on the "What leaves your browser" figure, drawn in the visitor's own consent state, and
  * then lists every disclosure in a two-column ledger (term | detail). The figure's chips carry
  * the lists, so the ledger says each thing once. Every build publishes the page; a build without
- * analytics (the /genomeOS/ fallback, local dev) says so first and draws the gate removed.
+ * analytics (the /genomeOS/ fallback, local dev) says so first and draws the gate removed. A
+ * build with the Atlas map assistant adds its row: what goes to Vertex AI and what we keep.
  */
 import BrandName from '../components/BrandName.astro';
 import CookieSettings from '../components/CookieSettings.astro';
@@ -19,6 +20,9 @@ import { gaMeasurementId } from '../lib/ga.mjs';
 import '../styles/pages/privacy.css';
 
 const analytics = gaMeasurementId() !== null;
+// The Atlas map assistant (#436; map assistant design 2026-12-19 §6) exists only in builds that
+// point at its API, so its row does too.
+const assistant = Boolean(import.meta.env.PUBLIC_ATLAS_CHAT_URL);
 const external = { target: '_blank', rel: 'noopener noreferrer' };
 ---
 
@@ -153,6 +157,24 @@ const external = { target: '_blank', rel: 'noopener noreferrer' };
             own policies.
           </dd>
         </div>
+        {
+          assistant && (
+            <div class="disclosure__row" id="map-assistant">
+              <dt class="disclosure__term">Map assistant</dt>
+              <dd class="disclosure__detail">
+                Your questions to the Atlas map assistant go from our server to
+                Google’s Vertex AI, with up to four earlier ones and the open
+                map’s name, but never your location or the places you look at.
+                Google doesn’t train on them, may cache them for up to 24 hours,
+                and keeps them up to 90 days only if its abuse checks flag them.
+                We keep no questions or answers, only whether each request
+                worked, how long it took and how many tokens it used. Opening
+                the assistant sets a 24-hour session cookie,{' '}
+                <span class="disclosure__name">__Host-genomeos-chat</span>.
+              </dd>
+            </div>
+          )
+        }
         <div class="disclosure__row" id="your-choice">
           <dt class="disclosure__term">Change your choice at any time</dt>
           <dd class="disclosure__detail">
