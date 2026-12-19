@@ -2,10 +2,17 @@
   "$defs": {
     "EvidenceProvenance": {
       "additionalProperties": false,
+      "description": "Where an indexed row came from. Traceability only: nothing here verifies the source.",
       "properties": {
         "asset_uri": {
           "minLength": 1,
           "title": "Asset Uri",
+          "type": "string"
+        },
+        "ingested_bytes_sha256": {
+          "description": "SHA-256 of the local file bytes this index was ingested from, recorded by genomeos/ingest.py. It is not a checksum published by the source, and it does not certify that asset_uri serves these bytes.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Ingested Bytes Sha256",
           "type": "string"
         },
         "license": {
@@ -16,11 +23,6 @@
         "release": {
           "minLength": 1,
           "title": "Release",
-          "type": "string"
-        },
-        "sha256": {
-          "pattern": "^[0-9a-f]{64}$",
-          "title": "Sha256",
           "type": "string"
         },
         "source": {
@@ -38,7 +40,7 @@
         "source",
         "release",
         "asset_uri",
-        "sha256",
+        "ingested_bytes_sha256",
         "source_row",
         "license"
       ],

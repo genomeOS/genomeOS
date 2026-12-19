@@ -33,10 +33,22 @@ class TraitIdentity(Contract):
 
 
 class EvidenceProvenance(Contract):
+    """Where an indexed row came from. Traceability only: nothing here verifies the source."""
+
     source: Literal["pan-ukb"]
     release: Text
     asset_uri: Text
-    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    ingested_bytes_sha256: Annotated[
+        str,
+        Field(
+            pattern=r"^[0-9a-f]{64}$",
+            description=(
+                "SHA-256 of the local file bytes this index was ingested from, recorded by "
+                "genomeos/ingest.py. It is not a checksum published by the source, and it does "
+                "not certify that asset_uri serves these bytes."
+            ),
+        ),
+    ]
     source_row: Annotated[int, Field(ge=2)]
     license: Text
 

@@ -60,7 +60,7 @@ def test_exact_identity_missing_scale_and_unknown_qc(db_session):
     assert value.effect_scale == "unrecorded"
     assert value.trait.modifier == "irnt"
     assert value.effect_allele == value.variant.split(":")[-1]
-    assert value.provenance.sha256 == "a" * 64
+    assert value.provenance.ingested_bytes_sha256 == "a" * 64
     exact = associations(db_session, variant=value.variant, phenotype_id=None, limit=1, offset=0)
     assert len(exact.items) == 1
     assert exact.items[0].variant == value.variant
@@ -130,6 +130,14 @@ def test_p_encoding_consistency():
             validate_p_value(encoded, encoding, canonical)
 
 
+def test_the_checksum_names_what_it_hashes():
+    provenance = EvidencePage.model_json_schema()["$defs"]["EvidenceProvenance"]["properties"]
+    assert "sha256" not in provenance
+    description = provenance["ingested_bytes_sha256"]["description"]
+    assert "local file bytes this index was ingested from" in description
+    assert "not a checksum published by the source" in description
+
+
 def test_contract_requires_explicit_fields_and_reconciled_counts(db_session):
     value = query(db_session, phenotype_id=1).model_dump()
     value["examined"] = 1
@@ -146,7 +154,7 @@ def test_audit_counts_and_checksums(db_session):
     value = audit(db_session)
     assert value.association_count > 0
     assert sum(a.indexed_associations for a in value.assets) == value.association_count
-    assert any("source_sha256_unrecorded" in a.issues for a in value.assets)
+    assert any("ingested_bytes_sha256_unrecorded" in a.issues for a in value.assets)
     assert all("source_location_not_qualified" in a.issues for a in value.assets)
     assert value.orphan_associations == 0
 

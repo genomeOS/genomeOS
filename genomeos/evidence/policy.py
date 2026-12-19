@@ -1,7 +1,10 @@
 """Pure source validation for indexed evidence (Atlas design §§6, 10, 12).
 
-A source pointer/checksum is traceability, not independent scientific verification.
-No analysis is authorized from significant hits, map labels, or source URLs alone.
+A source pointer and checksum are traceability, not independent scientific verification.
+The checksum is of the bytes this index ingested (genomeos/ingest.py), never one the source
+published, so an allowlisted URI with any well-formed checksum passes: the policy checks
+that both are recorded, not that they match. No analysis is authorized from significant
+hits, map labels, or source URLs alone.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ PUBLIC_LOCATIONS = {
 }
 
 
-def provenance_issues(source: str, uri: str, checksum: str | None) -> list[str]:
+def provenance_issues(source: str, uri: str, ingested_bytes_sha256: str | None) -> list[str]:
     issues = []
     if source != "pan-ukb":
         issues.append("source_not_panukb")
@@ -34,8 +37,8 @@ def provenance_issues(source: str, uri: str, checksum: str | None) -> list[str]:
         allowed = False
     if not allowed:
         issues.append("source_location_not_qualified")
-    if checksum is None or re.fullmatch(r"[0-9a-f]{64}", checksum) is None:
-        issues.append("source_sha256_unrecorded")
+    if ingested_bytes_sha256 is None or re.fullmatch(r"[0-9a-f]{64}", ingested_bytes_sha256) is None:
+        issues.append("ingested_bytes_sha256_unrecorded")
     return issues
 
 

@@ -95,10 +95,11 @@ steps 5–6 have actual evidence and validation; completing steps 1–4 does not
   --out docs/figures/trait-map-comparison.png` verifies/captures the real HbS/G6PD maps.
 
 The association importer records the SHA-256 of the actual input bytes and refuses
-changed bytes for an already checksummed source asset in the same release. This does
-not certify that a supplied source URI corresponds to those bytes.
+changed bytes for an already checksummed source asset in the same release. The read
+contract serves it as `ingested_bytes_sha256`, not `sha256`, because it does not certify
+that a supplied source URI corresponds to those bytes.
 
-Source checksums are required for serving indexed association rows. A registered checksum
+Ingested-bytes checksums are required for serving indexed association rows. A registered checksum
 and source pointer establish traceability only, not independent verification; neither is
 claimed to authorize inference. Source content verification, phenotype effect scales,
 counted-allele joins, ontology assertions and scientific qualification remain outstanding.

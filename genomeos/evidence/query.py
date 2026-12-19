@@ -125,7 +125,7 @@ def associations(
                     source=release.source.slug,
                     release=release.version,
                     asset_uri=asset.uri,
-                    sha256=asset.checksum,
+                    ingested_bytes_sha256=asset.checksum,
                     source_row=row.source_row,
                     license=release.source.license_id,
                 ),
