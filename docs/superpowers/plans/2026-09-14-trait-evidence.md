@@ -88,6 +88,8 @@ steps 5–6 have actual evidence and validation; completing steps 1–4 does not
   route serves it (review of #432). Explicit SQLite read-only connection, exclusive output
   creation. Audit asset pages contain at most 200 entries; use `--offset` for additional
   pages. `/evidence` lists the audit's limitations statically.
+- The older `/v1/panukb/.../associations` routes serve the raw index without this policy;
+  `docs/panukb-architecture.md` ("Query paths") says why.
 - `/app/compare/` on the website: explicitly select both real published maps. Artifact
   queries and versions round-trip in the URL. One shared provider loads the complete
   selected artifacts before renderer startup; no cell subsampling or fixture replacement.

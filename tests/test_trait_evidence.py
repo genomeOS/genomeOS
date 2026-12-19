@@ -210,6 +210,13 @@ def test_http_contract_without_scientific_seed(tmp_path):
         assert "/v1/evidence/audit" not in page.text
         for limitation in AUDIT_LIMITATIONS:
             assert f"<li>{limitation}</li>" in page.text
+        # The older raw-index routes say that they skip the provenance policy.
+        paths = client.get("/openapi.json").json()["paths"]
+        for path in (
+            "/v1/panukb/phenotypes/{phenotype_id}/top-associations",
+            "/v1/panukb/variants/{variant_id}/associations",
+        ):
+            assert "/v1/evidence/associations" in paths[path]["get"]["description"]
     finally:
         app.dependency_overrides.pop(get_session)
         engine.dispose()
