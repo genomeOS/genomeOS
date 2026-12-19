@@ -128,6 +128,21 @@ runtime secret and attach the dedicated runtime identity. Keep Secure cookies en
 The preview has not been deployed. The image build was attempted but this environment denied access
 to `/var/run/docker.sock`; the image remains unverified.
 
+## Deployment
+
+The scope, privacy and retention findings, the $25-a-month cost arithmetic, the rollout and the kill
+switch are in the [map assistant design](superpowers/specs/2026-12-19-atlas-map-assistant-design.md)
+(draft for owner approval). The owner provisions and deploys with their own login:
+
+```bash
+python scripts/provision_atlas_chat.py --project YOUR_PROJECT_ID          # dry run: prints every command
+python scripts/provision_atlas_chat.py --project YOUR_PROJECT_ID --apply  # provisions, builds, deploys
+```
+
+It builds `Dockerfile.chat` with Cloud Build (`deploy/atlas-chat/cloudbuild.yaml`) and deploys Cloud
+Run with one instance at most and none when idle. The design's §10 lists the app changes that must
+land first.
+
 ## Verification
 
 ```bash

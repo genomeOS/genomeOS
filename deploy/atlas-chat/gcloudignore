@@ -1,0 +1,27 @@
+# What `gcloud builds submit` uploads for the map assistant image: exactly the files Dockerfile.chat
+# copies, plus that Dockerfile and its ignore file. gitignore syntax (gcloud topic gcloudignore).
+# tests/test_provision_atlas_chat.py checks this list against the Dockerfile's COPY lines.
+/*
+!/Dockerfile.chat
+!/Dockerfile.chat.dockerignore
+!/pyproject.toml
+!/requirements.lock
+!/README.md
+!/LICENSE
+!/genomeos/
+!/website/
+/website/*
+!/website/public/
+/website/public/*
+!/website/public/data/
+/website/public/data/*
+!/website/public/data/atlas/
+/website/public/data/atlas/*
+!/website/public/data/atlas/catalog.json
+!/website/src/
+/website/src/*
+!/website/src/atlas/
+/website/src/atlas/*
+!/website/src/atlas/public-artifacts.json
+__pycache__/
+*.pyc
