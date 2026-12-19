@@ -1,0 +1,203 @@
+"""Thalassaemia carrier-screening truth rows — the golden test 3 target (design §8, issue #47).
+
+    Madan N, Sharma S, Sood SK, Colah R, Bhatia HM. Frequency of beta-thalassemia trait and other
+    hemoglobinopathies in northern and western India. Indian J Hum Genet 2010;16:16-25.
+    doi:10.4103/0971-6866.64941
+    High prevalence of thalassemia in migrant populations in Guangdong Province, China.
+    BMC Public Health 2014;14:905. doi:10.1186/1471-2458-14-905
+    Mohanty D, Colah RB, Gorakshakar AC, et al. Prevalence of beta-thalassemia and other
+    haemoglobinopathies in six cities in India. J Community Genet 2013. doi:10.1007/s12687-012-0114-0
+    Al-Allawi NA, Al-Dousky AA. Frequency of haemoglobinopathies at premarital health screening in
+    Dohuk, Iraq. East Mediterr Health J 2010;16:381-5. doi:10.26719/2010.16.4.381
+    Balgir RS. Community genetics in India: village-wise distribution of hemoglobinopathies in the
+    Kharia tribe of Sundargarh district, Orissa. doi:10.1007/s12687-010-0016-y
+    ...and eleven further sources; the citation for every row is in the table.
+
+123 rows, one per measurement of a thalassaemia carrier phenotype in one sampled population, taken
+from the screening literature already validated in the historical-surveys ledger. Committed because
+§8's third golden test needs a target citable at a fixed version, the same way
+`piel2013.py` fixes golden test 1's and `carrier_screening.py` (#498) fixes the CFTR part of this
+test.
+
+**Admitted under #515, keyed `phenotype:thalassaemia-trait`.** The entity key was decided on
+#515 (2026-12-19): the composite phenotype is a named category for a phenotype measured as one
+class by a defined assay (HbA2 and HPLC), not a standing G6PD exception. β-thalassaemia enters
+golden test 3 as reference data, not as a #180 surface candidate.
+
+**Six assay classes, not one number.** The `assay` column is the phenotype class as the ledger
+records it from the source: `beta-thalassaemia trait` (90 rows), `thalassaemia carrier (alpha or
+beta combined)` (21), `delta-beta thalassaemia` (6), `thalassaemia trait` (3), `βδ -Thal/ HPFH`
+(2), `beta-thalassaemia carrier` (1). Only the β-thalassaemia trait wordings are the same
+measurement; a combined alpha-or-beta screen is not comparable to a β-thalassaemia trait rate,
+and delta-beta and HPFH are other classes. A scorer must pick a class rather than pool them.
+
+**Every count is printed.** `count_basis` is `reported` throughout: the source prints a
+denominator, a count and a percentage that recomputes from them (within the ledger's rounding
+tolerance, `max(0.051, pct * 0.011)`). Nothing is derived, rounded back, or reconstructed. Of the
+142 rows in the promotable set, 19 were refused before this table: 12 had no coordinate, 4 were
+clinical series that cannot exclude disease ascertainment, and 3 had no readable sampling design.
+
+**Geography joins the literature registry, not a gazetteer proposal.** `population_id` is a
+`literature-…` P0 id carried by `reference/thalassaemia_screening_populations.tsv`, the reviewed
+input to the `--literature-populations/--literature-aliases` route added in #516. The six places
+that matched only a parent administrative unit say so in `radius_rule`; three radii are floored at
+10 km. No ambiguous name was snapped: places that did not resolve to one point were refused.
+
+**Rows are proposals, not verified truth.** They enter the literature-evidence contract as
+`automated_proposal` / `pending`: `verified_by` is blank, and the independent reviewer is somebody
+other than the extractor. The per-row `note` keeps the caveat the source itself carries (for
+example a total that must not be added to its stratum, or a sample size stated two ways).
+
+**The date range is 1951-2019**, and the design mix is 90 population_random, 30 carrier_screening,
+3 healthy_reference. Both are recorded per row because they change what the parity test is: the
+screening programmes and the old village surveys are not the same ascertainment.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+import pandas as pd
+
+CITATION = (
+    "Madan 2010 doi:10.4103/0971-6866.64941; Guangdong 2014 doi:10.1186/1471-2458-14-905; "
+    "Mohanty 2013 doi:10.1007/s12687-012-0114-0; Al-Allawi & Al-Dousky 2010 "
+    "doi:10.26719/2010.16.4.381; Balgir 2011 doi:10.1007/s12687-010-0016-y; ...16 sources in all"
+)
+
+#: The entity key decided on #515.
+VARIANT_ID = "phenotype:thalassaemia-trait"
+
+REFERENCE_DIR = Path(__file__).resolve().parents[2] / "reference"
+DATA_PATH = REFERENCE_DIR / "thalassaemia_screening_truth.csv"
+POPULATIONS_PATH = REFERENCE_DIR / "thalassaemia_screening_populations.tsv"
+ALIASES_PATH = REFERENCE_DIR / "thalassaemia_screening_aliases.tsv"
+
+REQUIRED_COLUMNS: tuple[str, ...] = (
+    "source_record_id",
+    "variant_id",
+    "population_id",
+    "place",
+    "iso3",
+    "lat",
+    "lon",
+    "radius_km",
+    "radius_rule",
+    "design_class",
+    "design_detail",
+    "assay",
+    "n_tested",
+    "carriers",
+    "carrier_frequency",
+    "count_basis",
+    "date_lower",
+    "date_upper",
+    "source",
+    "source_url",
+    "source_pmid",
+    "source_doi",
+    "reading_level",
+    "note",
+)
+
+#: The closed design vocabulary of `docs/literature-evidence-curation.md`. Only three are used here.
+DESIGN_CLASSES: frozenset[str] = frozenset(
+    {
+        "population_random",
+        "healthy_reference",
+        "clinical_case",
+        "clinical_control",
+        "newborn_screening",
+        "carrier_screening",
+        "convenience",
+    }
+)
+
+#: `reported` means the source prints the count. Nothing in this table is derived.
+COUNT_BASIS: frozenset[str] = frozenset({"reported"})
+
+#: The phenotype classes as the ledger records them from the sources. Closed: a new wording is a
+#: new measurement class and should arrive with a decision, not as a silent typo.
+ASSAY_CLASSES: frozenset[str] = frozenset(
+    {
+        "beta-thalassaemia trait",
+        "beta-thalassaemia carrier",
+        "thalassaemia trait",
+        "thalassaemia carrier (alpha or beta combined)",
+        "delta-beta thalassaemia",
+        "βδ -Thal/ HPFH",
+    }
+)
+
+READING_LEVELS: frozenset[str] = frozenset({"full_text", "abstract"})
+
+
+def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
+    """Load and validate the truth table at `path`.
+
+    Validation is structural rather than statistical: the shape and the vocabularies are checked
+    here, so a test failure later means a number moved rather than a column being renamed.
+    """
+    if not path.exists():
+        raise FileNotFoundError(f"{path} is missing")
+    frame = pd.read_csv(path, keep_default_na=True)
+    missing = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
+    if missing:
+        raise ValueError(f"{path} is missing required columns: {', '.join(missing)}")
+    if frame.empty:
+        raise ValueError(f"{path} is empty")
+
+    unknown_designs = sorted(set(frame["design_class"]) - DESIGN_CLASSES)
+    if unknown_designs:
+        raise ValueError(f"unknown design_class values: {', '.join(unknown_designs)}")
+    unknown_assays = sorted(set(frame["assay"]) - ASSAY_CLASSES)
+    if unknown_assays:
+        raise ValueError(f"unknown assay values: {', '.join(unknown_assays)}")
+    unknown_basis = sorted(set(frame["count_basis"]) - COUNT_BASIS)
+    if unknown_basis:
+        raise ValueError(f"count_basis must be reported throughout: {', '.join(unknown_basis)}")
+    unknown_levels = sorted(set(frame["reading_level"]) - READING_LEVELS)
+    if unknown_levels:
+        raise ValueError(f"unknown reading_level values: {', '.join(unknown_levels)}")
+
+    if frame["source_record_id"].duplicated().any():
+        duplicated = sorted(frame.loc[frame["source_record_id"].duplicated(), "source_record_id"])
+        raise ValueError(f"duplicate source_record_id values: {', '.join(duplicated)}")
+    if not (frame["variant_id"] == VARIANT_ID).all():
+        raise ValueError("variant_id must be phenotype:thalassaemia-trait throughout")
+    if not frame["population_id"].str.startswith("literature-").all():
+        raise ValueError("population_id must be a literature- P0 id")
+
+    if (frame["carriers"] > frame["n_tested"]).any():
+        raise ValueError("carriers exceeds n_tested in at least one row")
+    if (frame["carriers"] < 0).any() or (frame["n_tested"] <= 0).any():
+        raise ValueError("counts out of range")
+    # twelve rows report zero carriers (nineteen tested fewer than 50 people), so zero is a value
+    if not ((frame["carrier_frequency"] >= 0) & (frame["carrier_frequency"] < 1)).all():
+        raise ValueError("carrier_frequency must be a proportion in [0, 1)")
+    if not (frame["radius_km"] > 0).all():
+        raise ValueError("every radius must be strictly positive")
+    return frame
+
+
+@lru_cache(maxsize=1)
+def truth_rows() -> pd.DataFrame:
+    """One row per screening measurement: place, class, design, counts, frequency and source."""
+    return read_truth_rows(DATA_PATH)
+
+
+@lru_cache(maxsize=1)
+def populations() -> pd.DataFrame:
+    """The 114 reviewed literature populations the truth rows join to (P0 ids)."""
+    frame = pd.read_csv(POPULATIONS_PATH, sep="\t", keep_default_na=False)
+    if frame["population_id"].duplicated().any():
+        raise ValueError("duplicate population_id in the literature populations table")
+    return frame
+
+
+@lru_cache(maxsize=1)
+def aliases() -> pd.DataFrame:
+    """The place label each literature population is named by, for the #516 alias route."""
+    frame = pd.read_csv(ALIASES_PATH, sep="\t", keep_default_na=False)
+    return frame
