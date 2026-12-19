@@ -276,7 +276,8 @@ describe('the built privacy page (a build without analytics)', () => {
     );
     for (const pin of [
       'go from our server to Google’s Vertex AI',
-      'up to four earlier ones and the open map’s name',
+      'up to four earlier ones, the open map’s name and a scrambled code',
+      'standing for your browser session',
       'never your location or the places you look at',
       'Google doesn’t train on them',
       'cache them for up to 24 hours',
