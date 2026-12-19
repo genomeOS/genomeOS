@@ -3,8 +3,8 @@
  * the globe: terrain draping design, "How existing features behave" (#483).
  */
 
+import { useContext } from 'react';
 import { createPortal } from 'react-dom';
-import { useAtlasControlId } from './AtlasScope';
 
 import type { AtlasCatalog, ExternalInfo } from '../../atlas/contracts';
 import { hasPhysicalRelief } from '../../atlas/earth-style-catalog';
@@ -27,6 +27,7 @@ import type {
   TerrainId,
 } from '../../atlas/url-state';
 import type { Metric, PaletteId } from '../../atlas/visual-encoding';
+import { AtlasScope, useAtlasControlId } from './AtlasScope';
 import { CameraHelp } from './CameraHelp';
 import { ControlsSheet } from './ControlsSheet';
 import { InfoTip } from './InfoTip';
@@ -156,6 +157,7 @@ export function ExplorerControls({
   onZoom,
 }: ExplorerControlsProps) {
   const controlId = useAtlasControlId();
+  const inComparison = useContext(AtlasScope) !== null;
   const selectedArtifact = catalog.artifacts.find(
     (artifact) => artifact.id === state.entityId,
   );
@@ -197,7 +199,10 @@ export function ExplorerControls({
         <p>
           Visualize measured and predicted allele frequencies across the world
         </p>
-        <a href={sitePath('/app/compare/')}>Compare two published maps</a>
+        {/* A comparison panel is already on /app/compare/. */}
+        {!inComparison && (
+          <a href={sitePath('/app/compare/')}>Compare two published maps</a>
+        )}
       </div>
 
       {topSlotTarget ? (

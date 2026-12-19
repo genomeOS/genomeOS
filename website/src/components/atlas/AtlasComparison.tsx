@@ -1,14 +1,14 @@
 /** Visual juxtaposition of published maps; no cross-trait inference (design §11). */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AtlasCatalog } from '../../atlas/contracts';
+
 import {
   comparisonQueries,
   comparisonSearch,
   sameNavigation,
   type SharedNavigation,
 } from '../../atlas/comparison';
-import { useAtlasDataProvider } from './useAtlasDataProvider';
+import type { AtlasCatalog } from '../../atlas/contracts';
 import {
   parseExplorerState,
   serializeExplorerState,
@@ -16,6 +16,7 @@ import {
 } from '../../atlas/url-state';
 import AtlasExplorer from './AtlasExplorer';
 import { AtlasScope } from './AtlasScope';
+import { useAtlasDataProvider } from './useAtlasDataProvider';
 import '../../styles/atlas-comparison.css';
 
 interface Props {
@@ -171,8 +172,9 @@ export default function AtlasComparison({
     }
   }
 
+  // SiteLayout already wraps the page in <main>.
   return (
-    <main className="atlas-comparison">
+    <div className="atlas-comparison">
       <header className="atlas-comparison-intro">
         <h1>Compare geographic evidence</h1>
         <p>
@@ -269,6 +271,6 @@ export default function AtlasComparison({
           </AtlasScope.Provider>
         </div>
       )}
-    </main>
+    </div>
   );
 }
