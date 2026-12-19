@@ -1,6 +1,9 @@
 ---
-import GitHubLink from './GitHubLink.astro';
 import BrandName from './BrandName.astro';
+import CookieSettings from './CookieSettings.astro';
+import GitHubLink from './GitHubLink.astro';
+import LinkedInLink from './LinkedInLink.astro';
+import XLink from './XLink.astro';
 import { sitePath } from '../lib/paths';
 
 const year = new Date().getFullYear();
@@ -11,15 +14,28 @@ const year = new Date().getFullYear();
     <div class="site-footer__brand">
       <img
         class="site-footer__logo"
-        src={sitePath('/brand/genomeos-foundation-dark.svg')}
+        src={sitePath('/brand/genomeos-foundation-dark.min.svg')}
         width="1380"
         height="435"
         alt="genomeOS Foundation: open science for the benefit of all"
         loading="lazy"
         decoding="async"
       />
-      <p>© {year} <BrandName /></p>
+      <p>© {year} <BrandName foundation /></p>
+    </div>
+    {
+      /* Contact leads the footer's links (Contact page spec §1). It is not a policy, so it stands
+         beside the Site policies nav rather than in it. */
+    }
+    <div class="site-footer__links-row">
+      <a class="site-footer__contact" href={sitePath('/contact/')}>Contact</a>
+      <nav class="site-footer__links" aria-label="Site policies">
+        <a href={sitePath('/privacy/')}>Privacy</a>
+        <CookieSettings class="site-footer__button" />
+      </nav>
     </div>
     <GitHubLink />
+    <XLink />
+    <LinkedInLink />
   </div>
 </footer>

@@ -1,10 +1,20 @@
-/** Worker-built surface chunks as Cesium primitives for Atlas design §11 (spec 2026-10-07 §B.6.5–§B.6.6).
+/** Worker-built surface chunks as Cesium primitives for Atlas design §11 (spec 2026-10-07 §B.6.5–§B.6.6,
+ * and §B.6.7 as amended 2026-10-13 for the reveal wave, #453), the `chunks` kind of surface group
+ * (terrain draping design, "Per layer under World Terrain", #483).
  *
  * One primitive per chunk carries its supported cells; its masked cells
  * (`unknown` hatch, `prior_dominated` dots per palette bin) are added in the
  * same call, so a chunk is never visible without its mask. Every primitive is
  * built synchronously from the worker's typed arrays and picks as the chunk.
  * Child order of `collection` is surface (0), support (1), edges (2).
+ *
+ * Surface and mask appearances all read one shared reveal-wave state, so a
+ * hexagon shows only once its chunk is added and the wave has reached it. The
+ * group keeps which grid rows its added chunks carry, so a pick that resolves on
+ * the CPU takes a row as drawn only then (#483).
+ * Cell outlines cannot follow the wave on the GPU (Cesium's buffer polyline
+ * shader is fixed, and following it ring by ring would mean per-cell buffer
+ * writes, #451), so they are held hidden while a wave runs.
  */
 
 import {
@@ -17,7 +27,6 @@ import {
   GeometryAttributes,
   GeometryInstance,
   Material,
-  MaterialAppearance,
   Primitive,
   PrimitiveCollection,
   PrimitiveType,
@@ -32,14 +41,20 @@ import { needsLongitudeSplit } from '../geometry/wgs84';
 import type { ExplorerSceneMode, SurfaceGeometry } from '../url-state';
 import { hexFromBytes } from '../visual-encoding';
 import { createEdgeLayer, type EdgeLayer } from './edge-layer';
+import { restingWave, type RevealWaveUniforms } from './reveal-wave';
 import { materialForSupport } from './support-material';
 import {
   elevatedSurfaceAppearance,
   honmoonModeForGeometry,
+  supportAppearance,
   usesVertexColorGamma,
   type ElevatedSurfaceAppearance,
 } from './surface-appearance';
-import type { ScientificPrimitiveGroup, SurfaceChunkPick } from './types';
+import type {
+  ScientificPrimitiveGroup,
+  SurfaceChunkPick,
+  SurfaceGroup,
+} from './types';
 
 const SURFACE_MATERIAL_ALPHA = 0.9;
 const EDGE_FADE_THRESHOLD = 0.05;
@@ -51,15 +66,25 @@ export interface SurfaceChunkGroupOptions {
   elevationFactor: number;
   cellEdges: boolean;
   requestRender: () => void;
+  /** The scene's shared reveal-wave state; without one the group is always whole. */
+  wave?: RevealWaveUniforms;
 }
 
-export interface SurfaceChunkGroup extends ScientificPrimitiveGroup {
-  readonly artifactKey: string;
+/** The smooth globe's surface group; `collection` is redeclared, since the two bases differ. */
+export interface SurfaceChunkGroup
+  extends ScientificPrimitiveGroup, SurfaceGroup {
+  readonly kind: 'chunks';
+  collection: PrimitiveCollection;
   readonly edges: EdgeLayer;
-  addChunk(surface: SurfaceChunkBuffers, support: SupportChunkBuffers): void;
+  /** Adds a chunk's surface and mask, which carry the grid `rows`. */
+  addChunk(
+    surface: SurfaceChunkBuffers,
+    support: SupportChunkBuffers,
+    rows: Uint32Array,
+  ): void;
   chunkCount(): number;
-  readyChunkCount(): number;
-  opacity(): number;
+  /** Whether a chunk added so far carries grid row `row`, so the group can draw it (#483). */
+  carries(row: number): boolean;
 }
 
 interface OpacityMaterial {
@@ -125,6 +150,7 @@ function positionAttribute(values: Float64Array): GeometryAttribute {
 
 function surfaceGeometry(buffers: SurfaceChunkBuffers): Geometry {
   const attributes = new GeometryAttributes() as GeometryAttributes & {
+    cellCentre?: GeometryAttribute;
     elevationNormal: GeometryAttribute;
     surfaceColor: GeometryAttribute;
     surfaceHeight: GeometryAttribute;
@@ -136,6 +162,8 @@ function surfaceGeometry(buffers: SurfaceChunkBuffers): Geometry {
   attributes.surfaceColor = floatAttribute(buffers.colors, 3);
   attributes.surfaceHeight = floatAttribute(buffers.heights, 1);
   attributes.surfaceValue = floatAttribute(buffers.values, 1);
+  if (buffers.cellCentres)
+    attributes.cellCentre = floatAttribute(buffers.cellCentres, 3);
   return new Geometry({
     attributes,
     boundingSphere: boundingSphere(buffers.boundingSphere),
@@ -145,10 +173,13 @@ function surfaceGeometry(buffers: SurfaceChunkBuffers): Geometry {
 }
 
 function flatCellGeometry(buffers: FlatCellBuffers): Geometry {
-  const attributes = new GeometryAttributes();
+  const attributes = new GeometryAttributes() as GeometryAttributes & {
+    cellCentre: GeometryAttribute;
+  };
   attributes.position = positionAttribute(buffers.positions);
   attributes.normal = floatAttribute(buffers.normals, 3);
   attributes.st = floatAttribute(buffers.st, 2);
+  attributes.cellCentre = floatAttribute(buffers.cellCentres, 3);
   return new Geometry({
     attributes,
     boundingSphere: boundingSphere(buffers.boundingSphere),
@@ -164,6 +195,7 @@ export function createSurfaceChunkGroup(
   const surfaceCollection = new PrimitiveCollection();
   const supportCollection = new PrimitiveCollection();
   const edges = createEdgeLayer({ requestRender: options.requestRender });
+  const wave = options.wave ?? restingWave();
   collection.add(surfaceCollection);
   collection.add(supportCollection);
   collection.add(edges.collection);
@@ -174,9 +206,22 @@ export function createSurfaceChunkGroup(
   const opacityMaterials: OpacityMaterial[] = [];
   const appearances: ElevatedSurfaceAppearance[] = [];
   const reboundedSurfaces: Primitive[] = [];
+  /** One flag per grid row, set once a chunk carrying the row is added; grown as rows arrive. */
+  let carried = new Uint8Array(0);
+  const carry = (rows: Uint32Array) => {
+    let size = carried.length;
+    for (const row of rows) size = Math.max(size, row + 1);
+    if (size > carried.length) {
+      const grown = new Uint8Array(Math.max(size, 2 * carried.length));
+      grown.set(carried);
+      carried = grown;
+    }
+    for (const row of rows) carried[row] = 1;
+  };
   let fadeOpacity = 1;
   let surfaceOpacity = options.surfaceOpacity;
   let edgesVisible = options.cellEdges;
+  let edgesHeld = false;
   let surfaceVisible = true;
   let supportVisible = true;
   let elevationFactor = Math.max(0, options.elevationFactor);
@@ -200,7 +245,10 @@ export function createSurfaceChunkGroup(
 
   const applyEdgeVisibility = () => {
     edges.collection.show =
-      surfaceVisible && edgesVisible && fadeOpacity > EDGE_FADE_THRESHOLD;
+      surfaceVisible &&
+      edgesVisible &&
+      !edgesHeld &&
+      fadeOpacity > EDGE_FADE_THRESHOLD;
   };
   const applyOpacity = (entries: readonly OpacityMaterial[]) => {
     for (const { cellAlpha, colors, material } of entries) {
@@ -234,9 +282,10 @@ export function createSurfaceChunkGroup(
       options.geometry === 'extruded',
       honmoonModeForGeometry(options.geometry),
       usesVertexColorGamma(options.geometry),
+      { cellGrowth: buffers.cellCentres !== null, wave },
     );
     appearances.push(appearance);
-    // The viewer is not scene3DOnly, so Primitive runs splitLongitude on every
+    // The scene is not scene3DOnly, so Primitive runs splitLongitude on every
     // chunk. Past its early exit, Cesium replaces the worker sphere (which
     // covers the fully raised cells) with one over the unraised positions, so
     // culling against it would drop raised cells near the limb or the frustum
@@ -268,12 +317,7 @@ export function createSurfaceChunkGroup(
     if (buffers.indices.length === 0) return null;
     track(material);
     const primitive = new Primitive({
-      appearance: new MaterialAppearance({
-        closed: false,
-        flat: true,
-        material,
-        translucent: true,
-      }),
+      appearance: supportAppearance(material, wave),
       asynchronous: false,
       geometryInstances: new GeometryInstance({
         geometry: flatCellGeometry(buffers),
@@ -292,8 +336,9 @@ export function createSurfaceChunkGroup(
     artifactKey: options.artifactKey,
     collection,
     edges,
+    kind: 'chunks',
     primitives,
-    addChunk(surface, support) {
+    addChunk(surface, support, rows) {
       const chunk = surface.chunk;
       if (support.chunk !== chunk)
         throw new Error(
@@ -320,7 +365,9 @@ export function createSurfaceChunkGroup(
         if (primitive) entry.support.push(primitive);
       }
       chunks.push(entry);
+      carry(rows);
     },
+    carries: (row) => carried[row] === 1,
     chunkCount: () => chunks.length,
     readyChunkCount: () =>
       chunks.filter(
@@ -343,6 +390,10 @@ export function createSurfaceChunkGroup(
     },
     async setCellEdges(visible: boolean) {
       edgesVisible = visible;
+      applyEdgeVisibility();
+    },
+    setEdgesHeld(held: boolean) {
+      edgesHeld = held;
       applyEdgeVisibility();
     },
     setElevationFactor(factor: number, force = false) {

@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from genomeos.evidence.api import evidence_associations
 from genomeos.evidence.policy import provenance_issues, validate_p_value
-from genomeos.evidence.query import associations, audit
+from genomeos.evidence.query import AUDIT_LIMITATIONS, associations, audit
 from genomeos.evidence.schema import EvidencePage
 from genomeos.models import Association, SourceAsset, SourceRelease
 from tests.test_api import seed
@@ -60,7 +60,7 @@ def test_exact_identity_missing_scale_and_unknown_qc(db_session):
     assert value.effect_scale == "unrecorded"
     assert value.trait.modifier == "irnt"
     assert value.effect_allele == value.variant.split(":")[-1]
-    assert value.provenance.sha256 == "a" * 64
+    assert value.provenance.ingested_bytes_sha256 == "a" * 64
     exact = associations(db_session, variant=value.variant, phenotype_id=None, limit=1, offset=0)
     assert len(exact.items) == 1
     assert exact.items[0].variant == value.variant
@@ -130,6 +130,14 @@ def test_p_encoding_consistency():
             validate_p_value(encoded, encoding, canonical)
 
 
+def test_the_checksum_names_what_it_hashes():
+    provenance = EvidencePage.model_json_schema()["$defs"]["EvidenceProvenance"]["properties"]
+    assert "sha256" not in provenance
+    description = provenance["ingested_bytes_sha256"]["description"]
+    assert "local file bytes this index was ingested from" in description
+    assert "not a checksum published by the source" in description
+
+
 def test_contract_requires_explicit_fields_and_reconciled_counts(db_session):
     value = query(db_session, phenotype_id=1).model_dump()
     value["examined"] = 1
@@ -146,7 +154,7 @@ def test_audit_counts_and_checksums(db_session):
     value = audit(db_session)
     assert value.association_count > 0
     assert sum(a.indexed_associations for a in value.assets) == value.association_count
-    assert any("source_sha256_unrecorded" in a.issues for a in value.assets)
+    assert any("ingested_bytes_sha256_unrecorded" in a.issues for a in value.assets)
     assert all("source_location_not_qualified" in a.issues for a in value.assets)
     assert value.orphan_associations == 0
 
@@ -194,11 +202,21 @@ def test_http_contract_without_scientific_seed(tmp_path):
         assert response.status_code == 200
         assert response.json()["status"] == "unavailable"
         assert client.get("/v1/evidence/associations").status_code == 422
-        assert client.get("/v1/evidence/audit?limit=201").status_code == 422
-        assert client.get("/v1/evidence/audit").json()["association_count"] == 0
         page = client.get("/evidence")
         assert page.status_code == 200
         assert "Missing evidence does not mean no association" in page.text
+        # The audit aggregates every association, so it runs offline, not on a page load.
+        assert client.get("/v1/evidence/audit").status_code == 404
+        assert "/v1/evidence/audit" not in page.text
+        for limitation in AUDIT_LIMITATIONS:
+            assert f"<li>{limitation}</li>" in page.text
+        # The older raw-index routes say that they skip the provenance policy.
+        paths = client.get("/openapi.json").json()["paths"]
+        for path in (
+            "/v1/panukb/phenotypes/{phenotype_id}/top-associations",
+            "/v1/panukb/variants/{variant_id}/associations",
+        ):
+            assert "/v1/evidence/associations" in paths[path]["get"]["description"]
     finally:
         app.dependency_overrides.pop(get_session)
         engine.dispose()

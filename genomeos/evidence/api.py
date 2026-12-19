@@ -1,4 +1,9 @@
-"""Thin read-only trait-evidence routes (Atlas design §10)."""
+"""Thin read-only trait-evidence routes (Atlas design §10).
+
+The registered-inventory audit (`query.audit`) is not served: it aggregates every association
+and asset, so it runs offline through `scripts/audit_trait_evidence.py` instead of on each
+page load of a public, unauthenticated service. `/evidence` shows its limitations statically.
+"""
 
 from __future__ import annotations
 
@@ -13,8 +18,8 @@ from sqlalchemy.orm import Session
 
 from genomeos.db import get_session
 
-from .query import associations, audit
-from .schema import VARIANT_PATTERN, EvidenceAudit, EvidencePage
+from .query import associations
+from .schema import VARIANT_PATTERN, EvidencePage
 
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
@@ -23,19 +28,6 @@ LOGGER = logging.getLogger(__name__)
 @router.get("/evidence", include_in_schema=False)
 def browser():
     return FileResponse(Path(__file__).parents[1] / "static" / "evidence.html")
-
-
-@router.get("/v1/evidence/audit", response_model=EvidenceAudit)
-def evidence_audit(
-    limit: int = Query(200, ge=1, le=200),
-    offset: int = Query(0, ge=0),
-    session: Session = Depends(get_session),
-):
-    try:
-        return audit(session, limit=limit, offset=offset)
-    except (ValueError, SQLAlchemyError) as error:
-        LOGGER.warning("Evidence inventory unavailable: %s", type(error).__name__)
-        raise HTTPException(503, "evidence inventory unavailable or invalid") from error
 
 
 @router.get("/v1/evidence/associations", response_model=EvidencePage)

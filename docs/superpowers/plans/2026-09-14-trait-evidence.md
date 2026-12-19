@@ -83,11 +83,13 @@ steps 5–6 have actual evidence and validation; completing steps 1–4 does not
   browser, with explicit source refusals. It never seeds the database.
 - `GET /v1/evidence/associations`: exactly one of `variant` or `phenotype_id`,
   `limit` 1–200 and `offset`. Pagination counts examined indexed rows, including refusals.
-- `GET /v1/evidence/audit`: bounded asset inventory with total counts and limitations.
 - `python scripts/audit_trait_evidence.py --sqlite genomeos.db --out audit.json`:
-  explicit SQLite read-only connection, exclusive output creation. Audit asset pages
-  contain at most 200 entries; use `--offset` for additional pages. The snapshot under
-  `docs/audits/2026-09-15-trait-evidence-local.json` describes only this local database.
+  the registered-inventory audit, offline only: it aggregates every association, so no
+  route serves it (review of #432). Explicit SQLite read-only connection, exclusive output
+  creation. Audit asset pages contain at most 200 entries; use `--offset` for additional
+  pages. `/evidence` lists the audit's limitations statically.
+- The older `/v1/panukb/.../associations` routes serve the raw index without this policy;
+  `docs/panukb-architecture.md` ("Query paths") says why.
 - `/app/compare/` on the website: explicitly select both real published maps. Artifact
   queries and versions round-trip in the URL. One shared provider loads the complete
   selected artifacts before renderer startup; no cell subsampling or fixture replacement.
@@ -95,10 +97,11 @@ steps 5–6 have actual evidence and validation; completing steps 1–4 does not
   --out docs/figures/trait-map-comparison.png` verifies/captures the real HbS/G6PD maps.
 
 The association importer records the SHA-256 of the actual input bytes and refuses
-changed bytes for an already checksummed source asset in the same release. This does
-not certify that a supplied source URI corresponds to those bytes.
+changed bytes for an already checksummed source asset in the same release. The read
+contract serves it as `ingested_bytes_sha256`, not `sha256`, because it does not certify
+that a supplied source URI corresponds to those bytes.
 
-Source checksums are required for serving indexed association rows. A registered checksum
+Ingested-bytes checksums are required for serving indexed association rows. A registered checksum
 and source pointer establish traceability only, not independent verification; neither is
 claimed to authorize inference. Source content verification, phenotype effect scales,
 counted-allele joins, ontology assertions and scientific qualification remain outstanding.

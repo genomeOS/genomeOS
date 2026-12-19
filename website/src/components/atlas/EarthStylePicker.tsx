@@ -20,16 +20,24 @@ import {
   type TerrainId,
 } from '../../atlas/earth-style-catalog';
 import type { SceneCapabilities } from '../../atlas/scene/atlas-scene';
+import type { ExplorerSceneMode } from '../../atlas/url-state';
+import { BrandText } from './BrandText';
 import { InfoTip } from './InfoTip';
+import { ReliefControl } from './ReliefControl';
 import { clampPickerTop, siteHeaderBottom } from './site-header';
 import { useEscapeLayer } from './useEscapeStack';
 
 interface EarthStylePickerProps {
+  /** The terrain on the globe, which the relief slider follows (#483). */
+  appliedTerrain: TerrainId;
   basemap: BasemapId;
   capabilities: SceneCapabilities;
   disabled: boolean;
+  relief: number;
   terrain: TerrainId;
+  view: ExplorerSceneMode;
   onBasemap: (value: BasemapId) => void;
+  onRelief: (value: number) => void;
   onTerrain: (value: TerrainId) => void;
 }
 
@@ -65,11 +73,15 @@ function groupedBasemaps() {
 }
 
 export function EarthStylePicker({
+  appliedTerrain,
   basemap,
   capabilities,
   disabled,
+  relief,
   terrain,
+  view,
   onBasemap,
+  onRelief,
   onTerrain,
 }: EarthStylePickerProps) {
   const dialogId = useId();
@@ -198,7 +210,9 @@ export function EarthStylePicker({
           <img src={thumbnail(option)} alt="" />
           {!available && <span aria-hidden="true">◆</span>}
         </span>
-        <span>{option.label}</span>
+        <span>
+          <BrandText text={option.label} />
+        </span>
       </button>
     );
   };
@@ -236,8 +250,12 @@ export function EarthStylePicker({
           <img src={thumbnail(selectedTerrain)} alt="" />
         </span>
         <span>
-          <strong>{selectedBasemap.label}</strong>
-          <small>{selectedTerrain.label}</small>
+          <strong>
+            <BrandText text={selectedBasemap.label} />
+          </strong>
+          <small>
+            <BrandText text={selectedTerrain.label} />
+          </small>
         </span>
         <span className="atlas-earth-style__chevron" aria-hidden="true">
           {open ? '−' : '+'}
@@ -271,10 +289,16 @@ export function EarthStylePicker({
 
             <div className="atlas-earth-picker__detail" role="tooltip">
               <div>
-                <strong>{detail.label}</strong>
-                <span>{detail.provider}</span>
+                <strong>
+                  <BrandText text={detail.label} />
+                </strong>
+                <span>
+                  <BrandText text={detail.provider} />
+                </span>
               </div>
-              <p>{detail.description}</p>
+              <p>
+                <BrandText text={detail.description} />
+              </p>
               {!detailAvailable && (
                 <em>Unavailable: this build has no Cesium ion token.</em>
               )}
@@ -285,7 +309,9 @@ export function EarthStylePicker({
               <div className="atlas-earth-picker__groups">
                 {groupedBasemaps().map(({ category, options }) => (
                   <div className="atlas-earth-picker__group" key={category}>
-                    <h4>{category}</h4>
+                    <h4>
+                      <BrandText text={category} />
+                    </h4>
                     <div
                       aria-label={`${category} basemaps`}
                       className="atlas-earth-picker__grid"
@@ -311,6 +337,14 @@ export function EarthStylePicker({
                   galleryButton(option, 'terrain'),
                 )}
               </div>
+              <ReliefControl
+                disabled={disabled}
+                relief={relief}
+                requested={terrain}
+                terrain={appliedTerrain}
+                view={view}
+                onRelief={onRelief}
+              />
             </section>
           </div>,
           document.body,

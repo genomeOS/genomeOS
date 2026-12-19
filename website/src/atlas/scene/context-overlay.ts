@@ -1,11 +1,12 @@
-/** Worker-parsed Natural Earth borders and labels for Atlas design §11 (spec 2026-10-07 §B.6.9).
+/** Worker-decoded Natural Earth borders and labels for Atlas design §11 (spec 2026-10-07 §B.6.9,
+ * §B.10).
  *
  * Replaces GeoJsonDataSource, whose single onload task exceeded every
- * long-task budget. The GeoJSON is parsed in the data worker; borders and
- * labels are added in frame-budgeted slices; the surface-following height
- * adjustment is skipped at elevation 0 and computed in the worker from
- * render-tier rows on the first non-zero factor, or once the worker has parsed
- * the context when that factor came first.
+ * long-task budget. The compact GOBD borders (§B.10, issue #445) are decoded
+ * in the data worker; borders and labels are added in frame-budgeted slices;
+ * the surface-following height adjustment is skipped at elevation 0 and
+ * computed in the worker from render-tier rows on the first non-zero factor,
+ * or once the worker has decoded the context when that factor came first.
  *
  * Calls may land between slices. The renderer for the latest view is built
  * and shown; an elevation or style change reaches the rings and labels added
@@ -13,11 +14,38 @@
  * drawn with. When the scene is destroyed (unmount, "Retry globe") the load
  * stops at its next yield without a warning.
  *
+ * The Natural Earth credit is shown from construction, not once the deferred
+ * load has parsed: on phones the credit block docks the legend strip, and a
+ * credit that arrived after the reveal wrapped the credit text to a second
+ * line and moved the strip up 4 px (#430). A load that falls back before the
+ * context is parsed withdraws it, so it stays exactly when it used to appear.
+ *
  * Cesium copies a new label glyph into its texture atlas only after an await,
  * so the frame that created the glyph can find the atlas queue empty and ask
  * for no further frame; in requestRenderMode the labels would then stay
  * undrawn. Once the labels are added, the overlay requests frames until the
  * LabelCollection reports every glyph ready (at most LABEL_READY_MAX_FRAMES).
+ *
+ * A label skips the depth test within thousands of kilometres of the camera, so the ground near
+ * it never buries it (Atlas design §11; terrain draping design, "Goals": symbols and labels are
+ * never buried). From the first frame a label exists, the overlay hides every label the opaque
+ * globe's horizon hides from the camera, each frame before it draws (horizon.ts): near the ground
+ * the horizon is a few hundred kilometres off, and the far side's labels drew through the Earth
+ * (owner report 2026-11-16), also for the first frames of a page opened straight into a low view
+ * while the cull waited for the glyphs. `ready` counts only the shown labels' glyphs
+ * (BillboardCollection.js:1603), so a label hidden before its glyphs reached the atlas is left out
+ * of it: each time the cull shows a label it had hidden, the overlay requests frames again until
+ * the collection reports ready, at most LABEL_READY_MAX_FRAMES more, so the label is drawn.
+ *
+ * Under World Terrain (terrain draping design, "Per layer under World Terrain": borders, labels;
+ * #483) `setDraped` hands the borders to the draped runtime as the `atlas-borders` imagery layer
+ * (`border-drape.ts`) once the worker has parsed the context, and neither line renderer is built or
+ * shown; the data elevation is ignored. The labels take `HeightReference.RELATIVE_TO_GROUND`
+ * 2,500 m above the ground, which a LabelCollection built with the scene re-clamps as terrain tiles
+ * load and as Physical relief changes; on the smooth globe their reference is `NONE`, where the
+ * scene changes nothing. Per "Failure modes", the first failure of each draped layer goes to
+ * `onDrapeFailure`, and the scene reverts to the smooth globe. The scene's teardown calls
+ * `destroy()` before the globe's, which releases the border layers and their worker raster.
  */
 
 import {
@@ -31,20 +59,26 @@ import {
   Credit,
   DistanceDisplayCondition,
   Ellipsoid,
+  HeightReference,
   HorizontalOrigin,
+  type Label,
   LabelCollection,
   LabelStyle,
   NearFarScalar,
   PolylineCollection,
   PrimitiveCollection,
   type Polyline,
+  type Scene,
   VerticalOrigin,
 } from 'cesium';
 
+import { countryLabelsTestHook } from '../e2e-hooks';
 import type { ExplorerSceneMode } from '../url-state';
 import type { Metric } from '../visual-encoding';
 import type { AtlasWorkerClient } from '../worker/client';
 import type { ContextHeights, NaturalEarthBuffers } from '../worker/protocol';
+import { BorderDrape } from './border-drape';
+import { cullLabels, horizonHides, horizonOccluder } from './horizon';
 import {
   countryLabelDepthTestDistance,
   countryLabelDistanceForScale,
@@ -59,6 +93,9 @@ import {
   yieldToEventLoop,
   type SliceOptions,
 } from './sliced-lines';
+import type { DrapedRuntime, DrapedScene, RasterWorkerClient } from './types';
+
+export { BORDER_MAXIMUM_LEVEL } from './border-drape';
 
 export const BORDER_CLEARANCE_METRES = 1_800;
 export const BORDER_WIDTH_PIXELS = 1.65;
@@ -99,32 +136,68 @@ const sameElevation = (a: Elevation, b: Elevation): boolean =>
 const surfaceKey = ({ artifactKey, metric }: SurfaceRef): string =>
   `${artifactKey}:${metric}`;
 
+/** The scene members the overlay and its draped borders use; atlas-scene hands it the real Scene. */
+export type ContextOverlayScene = DrapedScene &
+  Pick<Scene, 'camera' | 'mode' | 'primitives'>;
+
 export interface ContextOverlayOptions {
-  worker: Pick<AtlasWorkerClient, 'contextHeights' | 'parseContext'>;
-  scene: {
-    postRender: { addEventListener(listener: () => void): () => void };
-    primitives: PrimitiveCollection;
-    requestRender(): void;
-  };
+  worker: Pick<AtlasWorkerClient, 'contextHeights' | 'parseContext'> &
+    RasterWorkerClient;
+  scene: ContextOverlayScene;
+  /** The first failure of each draped border layer; the scene reverts to the smooth globe. */
+  onDrapeFailure?: (error: unknown) => void;
   addCredit: (credit: Credit) => void;
-  fetchBytes?: (url: string) => Promise<ArrayBuffer>;
+  removeCredit: (credit: Credit) => void;
+  /** Fetches the borders, calling `onProgress` once per body chunk. */
+  fetchBytes?: (url: string, onProgress?: () => void) => Promise<ArrayBuffer>;
   createLabels?: () => LabelSink;
   slice?: Omit<SliceOptions, 'onSlice' | 'signal'>;
   now?: () => number;
 }
 
-async function fetchArrayBuffer(url: string): Promise<ArrayBuffer> {
+/**
+ * Reads the body chunk by chunk and reports each one, so the post-reveal load order sees a slow
+ * download making progress rather than a stall (spec 2026-10-07 §B.6.9).
+ */
+async function fetchArrayBuffer(
+  url: string,
+  onProgress?: () => void,
+): Promise<ArrayBuffer> {
   const response = await fetch(url);
   if (!response.ok)
     throw new Error(
       `Natural Earth request failed with HTTP ${response.status}`,
     );
-  return response.arrayBuffer();
+  if (!response.body) return response.arrayBuffer();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      length += value.byteLength;
+      onProgress?.();
+    }
+  } catch (error) {
+    // A failed read or a throwing listener releases the body rather than leaving it downloading.
+    void reader.cancel(error).catch(() => undefined);
+    throw error;
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes.buffer;
 }
 
 export class ContextOverlay {
   readonly collection = new PrimitiveCollection();
   readonly #options: ContextOverlayOptions;
+  readonly #credit = new Credit(NATURAL_EARTH_CREDIT, true);
   readonly #now: () => number;
   readonly #heights = new Map<string, ContextHeights>();
   readonly #pendingHeights = new Set<string>();
@@ -132,7 +205,7 @@ export class ContextOverlay {
   #ground = new Float64Array(0);
   #up = new Float64Array(0);
   #scratch = new Float64Array(0);
-  #labels: { position: Cartesian3 }[] = [];
+  #labels: Label[] = [];
   #buffer: BufferPolylineCollection | null = null;
   #projected: PolylineCollection | null = null;
   #projectedLines: Polyline[] = [];
@@ -154,19 +227,56 @@ export class ContextOverlay {
   #loading: Promise<ContextLoadStatus> | null = null;
   #ready = false;
   #lastElevationUpdate = Number.NEGATIVE_INFINITY;
+  // Under World Terrain: the draped runtime, and the border style its rasters are drawn in.
+  #draped: DrapedRuntime | null = null;
+  #borderCss = '#ffffff';
+  #borderOpacity = 0.5;
+  readonly #borders: BorderDrape;
+  // The labels' horizon cull, from the first frame a label exists; one occluder, moved each frame.
+  readonly #occluder = horizonOccluder();
+  #labelsHidden = false;
+  #stopCulling: (() => void) | undefined;
+  // The labels' collection, and the frames requested for its glyphs in the current episode.
+  #labelSink: LabelSink | null = null;
+  #glyphFrames = 0;
+  #stopGlyphFrames: (() => void) | undefined;
+  #unpublishLabels: (() => void) | undefined;
+  #destroyed = false;
 
   constructor(options: ContextOverlayOptions) {
     this.#options = options;
     this.#now = options.now ?? (() => performance.now());
+    this.#borders = new BorderDrape({
+      isDestroyed: () => this.#isDestroyed(),
+      onFailure: (error) => this.#reportDrapeFailure(error),
+      scene: options.scene,
+      style: () => ({
+        color: this.#borderCss,
+        opacity: this.#borderOpacity,
+        shown: this.collection.show,
+      }),
+      worker: options.worker,
+    });
     options.scene.primitives.add(this.collection);
+    options.addCredit(this.#credit);
   }
 
   isReady(): boolean {
     return this.#ready;
   }
 
-  load(url: string): Promise<ContextLoadStatus> {
-    this.#loading ??= this.#load(url);
+  /**
+   * Loads once; a later call returns the first call's promise. `onProgress` hears each body chunk,
+   * and `onFetched` hears when the bytes have arrived, before they are parsed and drawn: the
+   * borders no longer need the network, so the next post-reveal load may start (spec 2026-10-07
+   * §B.6.9). A failed fetch never calls `onFetched`.
+   */
+  load(
+    url: string,
+    onFetched?: () => void,
+    onProgress?: () => void,
+  ): Promise<ContextLoadStatus> {
+    this.#loading ??= this.#load(url, onFetched, onProgress);
     return this.#loading;
   }
 
@@ -202,14 +312,47 @@ export class ContextOverlay {
   setVisible(visible: boolean): void {
     if (this.#isDestroyed()) return;
     this.collection.show = visible;
+    // A hidden imagery layer frees its tiles; one at α 0 would still load them.
+    this.#borders.setShown(visible);
     this.#options.scene.requestRender();
+  }
+
+  /**
+   * Drapes the borders as `runtime`'s `atlas-borders` layer and clamps the labels 2,500 m above the
+   * ground, or with null returns to the lines and the labels' own heights. Resolves once the borders
+   * layer is added, or at once when there is nothing to add (no parsed context yet: the load drapes
+   * them); never rejects. A newer call drops a layer still preparing.
+   */
+  async setDraped(runtime: DrapedRuntime | null): Promise<void> {
+    if (this.#isDestroyed()) return;
+    if (runtime !== this.#draped) {
+      this.#draped = runtime;
+      this.#borders.retire();
+      if (runtime) this.#hideLines();
+      this.#applyLabelReference();
+      this.#requestHeights();
+      this.#applyElevation(true);
+      if (runtime && this.#parsed) this.#borders.drape(runtime);
+      // Until the load is ready, its own renderer passes pick up the latest state.
+      if (this.#ready)
+        try {
+          await this.#ensureRenderer();
+        } catch (error) {
+          if (!this.#isDestroyed())
+            console.warn('Country borders could not be redrawn.', error);
+        }
+    }
+    await this.#borders.settled();
   }
 
   setBorderStyle(cssColor: string, opacity: number): void {
     if (this.#isDestroyed()) return;
+    this.#borderOpacity = Math.min(1, Math.max(0, opacity));
     this.#borderColor = Color.fromCssColorString(cssColor).withAlpha(
-      Math.min(1, Math.max(0, opacity)),
+      this.#borderOpacity,
     );
+    // The border raster takes `#rrggbb`; the draped layer's alpha carries the opacity.
+    this.#borderCss = this.#borderColor.withAlpha(1).toCssHexString();
     this.#bufferMaterial = new BufferPolylineMaterial({
       color: this.#borderColor,
       width: BUFFER_BORDER_WIDTH_PIXELS,
@@ -223,20 +366,59 @@ export class ContextOverlay {
     }
     if (this.#projectedMaterial)
       this.#projectedMaterial.uniforms.color = this.#borderColor.clone();
+    // An opacity change is instant; a colour, baked into the raster, needs a new layer.
+    this.#borders.restyle();
     this.#options.scene.requestRender();
   }
 
-  async #load(url: string): Promise<ContextLoadStatus> {
+  /** The first failure of each draped border layer still in use. */
+  #reportDrapeFailure(error: unknown): void {
+    if (this.#options.onDrapeFailure) this.#options.onDrapeFailure(error);
+    else
+      console.warn(
+        'Country borders could not be draped on the terrain.',
+        error,
+      );
+  }
+
+  /** Draped, the borders are an imagery layer: neither line renderer shows. */
+  #hideLines(): void {
+    if (this.#buffer) this.#buffer.show = false;
+    if (this.#projected) this.#projected.show = false;
+  }
+
+  #labelReference(): HeightReference {
+    return this.#draped
+      ? HeightReference.RELATIVE_TO_GROUND
+      : HeightReference.NONE;
+  }
+
+  /** Every label added so far takes the current height reference; later ones are added with it. */
+  #applyLabelReference(): void {
+    const reference = this.#labelReference();
+    for (const label of this.#labels) label.heightReference = reference;
+  }
+
+  async #load(
+    url: string,
+    onFetched?: () => void,
+    onProgress?: () => void,
+  ): Promise<ContextLoadStatus> {
     try {
-      const bytes = await (this.#options.fetchBytes ?? fetchArrayBuffer)(url);
+      const bytes = await (this.#options.fetchBytes ?? fetchArrayBuffer)(
+        url,
+        onProgress,
+      );
+      onFetched?.();
       this.#throwIfDestroyed();
       const parsed = await this.#options.worker.parseContext(bytes);
       this.#throwIfDestroyed();
-      this.#options.addCredit(new Credit(NATURAL_EARTH_CREDIT, true));
       this.#parsed = parsed;
       // The worker computes heights from the context it has just parsed, so a factor set before
       // this point is served now.
       this.#requestHeights();
+      // Draped first: the worker rasterises the borders from the context it has just parsed.
+      if (this.#draped) this.#borders.drape(this.#draped);
       const vertices = parsed.lonLat.length / 2;
       this.#ground = new Float64Array(vertices * 3);
       this.#up = new Float64Array(vertices * 3);
@@ -247,25 +429,46 @@ export class ContextOverlay {
       );
       await this.#ensureRenderer();
       await this.#addLabels(parsed);
-      // A view switch that landed while the labels were added; nothing awaits between here and ready.
+      await this.#borders.settled();
+      // A view switch or a drape that landed while the labels or the borders layer were added;
+      // nothing awaits between here and ready.
       await this.#ensureRenderer();
       this.#ready = true;
       this.#applyElevation(true);
       return 'ready';
     } catch (error) {
-      // Unmount and "Retry globe" destroy the scene (and stop the worker): not a load failure.
-      if (!this.#isDestroyed())
+      // Unmount and "Retry globe" destroy the scene (and stop the worker), and the
+      // CesiumWidget's credits with it: not a load failure.
+      if (!this.#isDestroyed()) {
         console.warn(
           'Geographic reference overlay could not be loaded.',
           error,
         );
+        // Nothing was drawn without the parsed context.
+        if (!this.#parsed) this.#options.removeCredit(this.#credit);
+      }
       return 'fallback';
     }
   }
 
-  /** Viewer.destroy() destroys the scene's primitives, this collection among them. */
+  /**
+   * Releases the draped borders while the globe's imagery layers are still live (unmount, "Retry
+   * globe"): Cesium's teardown destroys no imagery provider, and the data worker outlives the
+   * scene, so their raster would stay in it. A layer still preparing is dropped when it resolves.
+   * Nothing is built, shown or reported after; the primitives go with the CesiumWidget.
+   */
+  destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
+    this.#borders.retire();
+    this.#stopCulling?.();
+    this.#stopGlyphFrames?.();
+    this.#unpublishLabels?.();
+  }
+
+  /** CesiumWidget.destroy() destroys the scene's primitives, this collection among them. */
   #isDestroyed(): boolean {
-    return this.collection.isDestroyed();
+    return this.#destroyed || this.collection.isDestroyed();
   }
 
   #throwIfDestroyed(): void {
@@ -300,10 +503,13 @@ export class ContextOverlay {
     this.#up.set([up.x, up.y, up.z], index * 3);
   }
 
-  /** Where rings and labels belong now: flat until the current surface's heights have arrived. */
+  /**
+   * Where rings and labels belong now: flat until the current surface's heights have arrived, and
+   * flat while draped, where the labels follow the ground and the lines are hidden.
+   */
   #elevation(): Elevation {
     const surface = this.#surface;
-    if (!surface || this.#factor === 0) return FLAT;
+    if (this.#draped || !surface || this.#factor === 0) return FLAT;
     const heights = this.#heights.get(surfaceKey(surface));
     return heights ? { factor: this.#factor, heights } : FLAT;
   }
@@ -335,11 +541,12 @@ export class ContextOverlay {
   }
 
   // Re-reads the mode after every await: a view switch that lands while a renderer is being built is
-  // honoured when that build ends, and the last switch decides which renderer is shown.
+  // honoured when that build ends, and the last switch decides which renderer is shown. Draped, the
+  // borders are an imagery layer, so neither renderer is built or shown.
   async #ensureRenderer(): Promise<void> {
     for (;;) {
       this.#throwIfDestroyed();
-      const renderer = edgeRendererForMode(this.#mode);
+      const renderer = this.#draped ? null : edgeRendererForMode(this.#mode);
       if (renderer === 'buffer' && !this.#buffer) await this.#addBuffer();
       else if (renderer === 'projected' && !this.#projected)
         await this.#addProjected();
@@ -411,12 +618,29 @@ export class ContextOverlay {
   }
 
   async #addLabels(parsed: NaturalEarthBuffers): Promise<void> {
+    // Built with the scene, so a label clamped to the ground follows the terrain; with
+    // HeightReference.NONE the scene changes nothing (Billboard.js:1121-1150, BillboardCollection.js:324).
     const labels = (
       this.#options.createLabels ??
-      (() => new LabelCollection() as LabelCollection & LabelSink)
+      (() =>
+        new LabelCollection({
+          scene: this.#options.scene as Scene,
+        }) as LabelCollection & LabelSink)
     )();
     this.collection.add(labels);
     this.#labels = [];
+    this.#labelSink = labels;
+    // Before the first label: each one is culled in the first frame that draws it.
+    this.#startCulling();
+    const scene = this.#options.scene as Scene;
+    this.#unpublishLabels = countryLabelsTestHook(
+      scene,
+      () => this.#labels,
+      (drawn) => {
+        labels.show = drawn;
+        scene.requestRender();
+      },
+    );
     const outlineColor = Color.fromCssColorString('#020712').withAlpha(0.98);
     this.#labelElevation = this.#elevation();
     await runSliced(
@@ -432,6 +656,7 @@ export class ContextOverlay {
             ),
             fillColor: Color.WHITE,
             font: '600 17px Inter, system-ui, sans-serif',
+            heightReference: this.#labelReference(),
             // Label defaults to LEFT/BASELINE; the legacy entity labels (LabelVisualizer) were centred.
             horizontalOrigin: HorizontalOrigin.CENTER,
             outlineColor,
@@ -451,36 +676,79 @@ export class ContextOverlay {
       },
       this.#slice(),
     );
-    this.#renderUntilLabelsReady(labels);
+    this.#renderUntilLabelsReady(false);
   }
 
-  /** Requests frames until the labels' glyphs are in the texture atlas, so they are drawn. */
-  #renderUntilLabelsReady(labels: LabelSink): void {
+  /**
+   * Requests frames until the labels' glyphs are in the texture atlas, so they are drawn: once the
+   * labels are added, and again each time the cull shows a label it had hidden, whose glyphs
+   * `ready` left out. Each such episode asks for at most LABEL_READY_MAX_FRAMES; a new one restarts
+   * the count. From the cull, `inFrame`, the frame being drawn is the episode's first, and its
+   * postRender asks for the next.
+   */
+  #renderUntilLabelsReady(inFrame: boolean): void {
     const { scene } = this.#options;
-    let frames = 0;
-    // Cesium raises postRender outside its try/catch, and a throw there stops its render loop: the
-    // destroyed check comes first, because a destroyed LabelCollection throws from `ready`.
-    const remove = scene.postRender.addEventListener(() => {
-      if (
-        this.#isDestroyed() ||
-        labels.ready ||
-        frames >= LABEL_READY_MAX_FRAMES
-      ) {
-        remove();
-        return;
-      }
-      // A hidden collection does not update its labels; showing it again requests a frame.
-      if (!this.collection.show) return;
-      frames += 1;
-      scene.requestRender();
-    });
-    scene.requestRender();
+    this.#glyphFrames = 0;
+    this.#stopGlyphFrames ??= scene.postRender.addEventListener(() =>
+      this.#glyphFrame(),
+    );
+    if (!inFrame) scene.requestRender();
+  }
+
+  // Cesium raises postRender outside its try/catch, and a throw there stops its render loop: the
+  // destroyed check comes first, because a destroyed LabelCollection throws from `ready`.
+  #glyphFrame(): void {
+    if (
+      this.#isDestroyed() ||
+      !this.#labelSink ||
+      this.#labelSink.ready ||
+      this.#glyphFrames >= LABEL_READY_MAX_FRAMES
+    ) {
+      this.#stopGlyphFrames?.();
+      this.#stopGlyphFrames = undefined;
+      return;
+    }
+    // A hidden collection does not update its labels; showing it again requests a frame.
+    if (!this.collection.show) return;
+    this.#glyphFrames += 1;
+    this.#options.scene.requestRender();
+  }
+
+  /** Hides each label behind the horizon, every frame before it draws (horizon.ts). */
+  #startCulling(): void {
+    this.#stopCulling = this.#options.scene.preRender.addEventListener(() =>
+      this.#cullLabels(),
+    );
+  }
+
+  // preRender comes after the camera's update and before the primitives' (Scene.render), so a
+  // change is drawn in the same frame, and a label added since the last frame is culled before it
+  // is first drawn. Cesium raises it outside its try/catch, where a throw would stop its render
+  // loop: a torn-down scene stops the cull first.
+  #cullLabels(): void {
+    if (this.#isDestroyed()) {
+      this.#stopCulling?.();
+      this.#stopCulling = undefined;
+      return;
+    }
+    if (!this.collection.show) return;
+    const { scene } = this.#options;
+    const hides = horizonHides(scene);
+    if (!hides && !this.#labelsHidden) return;
+    if (hides) this.#occluder.cameraPosition = scene.camera.positionWC;
+    const { hidden, revealed } = cullLabels(
+      this.#labels,
+      hides ? this.#occluder : null,
+    );
+    this.#labelsHidden = hidden;
+    if (revealed) this.#renderUntilLabelsReady(true);
   }
 
   #requestHeights(): void {
     const surface = this.#surface;
-    // The worker computes heights from the parsed context; #load asks once it has parsed.
-    if (!surface || this.#factor === 0 || !this.#parsed) return;
+    // The worker computes heights from the parsed context; #load asks once it has parsed. Draped,
+    // nothing reads them; undraping asks again.
+    if (this.#draped || !surface || this.#factor === 0 || !this.#parsed) return;
     const key = surfaceKey(surface);
     if (this.#heights.has(key) || this.#pendingHeights.has(key)) return;
     this.#pendingHeights.add(key);

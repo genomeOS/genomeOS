@@ -1,10 +1,12 @@
 """Surface fit tests (design §7). Sampling is small and seeded; see FAST_CONFIG."""
 
 import hashlib
+import os
 import subprocess
 import sys
 from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -31,6 +33,7 @@ from genomeos.surfaces.fit import (
 )
 from genomeos.surfaces.footprint import ObservationSupportMetadata, uniform_area_disc_support
 from genomeos.surfaces.observation import SurveyQueries
+from genomeos.surfaces.persistence import FIT_FORMAT
 from genomeos.surfaces.prior import PRIOR_DRAWS
 from genomeos.validation.predictive import CountPredictive, predictive_diagnostics
 
@@ -348,6 +351,179 @@ def test_h3_placement_is_deterministic_and_needs_no_seed():
     assert np.array_equal(first, second)
 
 
+def _collocated_geometry() -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Observations on 61 resolution-1 cell centres: the #280 geometry.
+
+    Each centre is also the centre of a resolution-4 candidate, so 61 candidates sit at 0 to
+    ~2.5e-12 km from an observation. With a budget of 16 the choice among them is decided by
+    whatever breaks that tie. Returns the collocated resolution-4 cells alongside.
+    """
+    import h3
+
+    cells = sorted(h3.grid_disk(h3.latlng_to_cell(5.0, 20.0, 1), 4))
+    centres = np.array([h3.cell_to_latlng(cell) for cell in cells])
+    collocated = sorted(h3.cell_to_center_child(cell, 4) for cell in cells)
+    return centres[:, 0], centres[:, 1], collocated
+
+
+def _as_cells(points: np.ndarray, resolution: int = 4) -> list[str]:
+    import h3
+
+    lat = np.degrees(np.arcsin(np.clip(points[:, 2], -1.0, 1.0)))
+    lon = np.degrees(np.arctan2(points[:, 1], points[:, 0]))
+    return [h3.latlng_to_cell(float(a), float(o), resolution) for a, o in zip(lat, lon, strict=True)]
+
+
+def _min_spacing_km(cells: list[str]) -> float:
+    import h3
+
+    centres = np.array([h3.cell_to_latlng(cell) for cell in cells])
+    points = to_unit_sphere(centres[:, 0], centres[:, 1])
+    gaps = np.arccos(np.clip(points @ points.T, -1.0, 1.0)) + np.diag(np.full(len(points), np.inf))
+    return float(gaps.min()) * EARTH_RADIUS_KM
+
+
+def test_tied_candidates_beyond_the_budget_stay_collocated_with_the_data():
+    """Settling the tie must not trade away coverage: every point chosen is still on a site."""
+    lat, lon, collocated = _collocated_geometry()
+    chosen = _as_cells(h3_inducing_points(lat, lon, 16, reach_km=1500.0))
+    assert len(chosen) == len(set(chosen)) == 16
+    assert set(chosen) <= set(collocated)
+
+
+@pytest.mark.parametrize("noise_seed", [0, 1, 2, 3])
+def test_sub_micrometre_distance_noise_cannot_change_the_chosen_cells(monkeypatch, noise_seed):
+    """#280: the same config, data and seed chose different bases on macOS and on Linux.
+
+    The 61 collocated candidates differ only at ~1e-12 km, below what libm agrees on across
+    platforms, so ranking on raw distance let float noise pick the 16. Perturbing every distance
+    by up to 1e-10 km stands in for another platform's arithmetic; the chosen cells, and their
+    order (which indexes the inducing field), must not move.
+    """
+    import genomeos.geo.h3util as h3util
+    import genomeos.surfaces.fit as fit
+
+    lat, lon, _ = _collocated_geometry()
+    expected = h3_inducing_points(lat, lon, 16, reach_km=1500.0)
+
+    rng = np.random.default_rng(noise_seed)
+
+    def noisy(exact):
+        def perturbed(*args):
+            distance = np.asarray(exact(*args), dtype=float)
+            return distance + rng.uniform(-1e-10, 1e-10, size=distance.shape)
+
+        return perturbed
+
+    # Both distances: candidate-to-observation ranking and the maximin spacing scores.
+    monkeypatch.setattr(h3util, "_haversine_km", noisy(h3util._haversine_km))
+    monkeypatch.setattr(fit, "_great_circle_km", noisy(fit._great_circle_km))
+    assert np.array_equal(h3_inducing_points(lat, lon, 16, reach_km=1500.0), expected)
+
+
+def test_tied_candidates_are_chosen_for_spacing_not_by_index_order():
+    """A tie settled by H3 index is the Arctic-block rule again, applied to a smaller set.
+
+    Index order is a property of the numbering, not of the ground, so its spacing is whatever it
+    happens to be. Maximin picks each cell as far as possible from those already made; on this
+    geometry that roughly doubles the index block's minimum spacing (1,562 vs 794 km).
+    """
+    lat, lon, collocated = _collocated_geometry()
+    chosen = _as_cells(h3_inducing_points(lat, lon, 16, reach_km=1500.0))
+    index_block = collocated[:16]
+    assert set(chosen) != set(index_block)
+    assert _min_spacing_km(chosen) > 1.5 * _min_spacing_km(index_block)
+
+
+def test_clearly_nearer_candidates_are_kept_before_any_tie_is_settled():
+    """With room for every collocated cell, all of them are kept: nearest-first still rules."""
+    lat, lon, collocated = _collocated_geometry()
+    chosen = _as_cells(h3_inducing_points(lat, lon, 70, reach_km=1500.0))
+    assert len(chosen) == 70
+    assert set(collocated) <= set(chosen)
+
+
+def test_an_antipodal_candidate_is_scored_by_its_true_distance_not_nan(monkeypatch):
+    """The res-4 grid has exact antipodes, where an unclipped haversine can return NaN.
+
+    `84eaf35ffffffff` is antipodal to the kept `84090cbffffffff` but sits 40.5 km from the kept
+    `84eaf37ffffffff`, so its true score is tiny. A NaN score survives `np.minimum` and wins
+    `argmax`, picking it over a candidate ~9,600 km from anything kept (#399). Whether the shared
+    haversine returns NaN there is last-ulp, so this platform's libm may not; returning NaN for
+    antipodes stands in for one that does.
+    """
+    import h3
+
+    import genomeos.geo.h3util as h3util
+    from genomeos.surfaces.fit import _maximin_fill
+
+    exact = h3util._haversine_km
+
+    def nan_at_antipodes(*args):
+        distance = np.asarray(exact(*args), dtype=float)
+        return np.where(distance > 20_000.0, np.nan, distance)
+
+    monkeypatch.setattr(h3util, "_haversine_km", nan_at_antipodes)
+
+    def centres(cells):
+        return np.array([h3.cell_to_latlng(cell) for cell in cells])
+
+    kept = centres(["84090cbffffffff", "84eaf37ffffffff"])
+    candidates = centres(["84eaf35ffffffff", h3.latlng_to_cell(0.0, 100.0, 4)])
+    assert list(_maximin_fill(candidates, kept, kept, 1)) == [1]
+
+
+def _balanced_geometry() -> tuple[np.ndarray, np.ndarray]:
+    """Observations on the 122 resolution-0 cell centres, whose mean direction is ~0 (5.7e-17)."""
+    import h3
+
+    centres = np.array([h3.cell_to_latlng(cell) for cell in sorted(h3.get_res0_cells())])
+    return centres[:, 0], centres[:, 1]
+
+
+@pytest.mark.parametrize("noise_seed", [0, 1, 2, 3])
+def test_one_ulp_of_noise_cannot_move_the_anchor_on_balanced_data(monkeypatch, noise_seed):
+    """With the observations in balance their mean direction is pure rounding noise.
+
+    Anchoring the first maximin pick on that direction let ±1 ulp in `to_unit_sphere` change
+    18-20 of the 60 cells chosen here (#399). The chosen cells must not move.
+    """
+    import genomeos.surfaces.fit as fit
+
+    lat, lon = _balanced_geometry()
+    expected = _as_cells(h3_inducing_points(lat, lon, 60, reach_km=500.0))
+
+    exact = fit.to_unit_sphere
+    rng = np.random.default_rng(noise_seed)
+
+    def noisy(*args):
+        xyz = np.asarray(exact(*args), dtype=float)
+        step = rng.choice([-np.inf, np.inf], size=xyz.shape)
+        return np.where(rng.random(xyz.shape) < 0.5, np.nextafter(xyz, step), xyz)
+
+    monkeypatch.setattr(fit, "to_unit_sphere", noisy)
+    assert _as_cells(h3_inducing_points(lat, lon, 60, reach_km=500.0)) == expected
+
+
+def test_settling_a_tie_warns_so_a_refit_can_be_versioned():
+    """A basis chosen by the tie rule differs from the old nearest-first one, so say when it runs."""
+    lat, lon, _ = _collocated_geometry()
+    with pytest.warns(UserWarning, match="tie"):
+        h3_inducing_points(lat, lon, 16, reach_km=1500.0)
+
+
+def test_no_tie_warning_when_every_tied_candidate_fits_the_budget(recwarn):
+    lat, lon, _ = _collocated_geometry()
+    h3_inducing_points(lat, lon, 70, reach_km=1500.0)
+    assert not [w for w in recwarn if "tie" in str(w.message)]
+
+
+def test_h3_inducing_points_refuses_an_empty_budget():
+    lat, lon, _ = _collocated_geometry()
+    with pytest.raises(ValueError, match="n_inducing"):
+        h3_inducing_points(lat, lon, 0, reach_km=1500.0)
+
+
 def test_more_budget_buys_finer_spacing():
     observations = _observations(n=150)
     lat, lon = observations["lat"].to_numpy(), observations["lon"].to_numpy()
@@ -415,6 +591,100 @@ def test_footprint_metadata_survives_save_and_load(fit, tmp_path):
     assert reloaded.footprint_metadata == metadata
 
 
+def test_the_fit_records_the_table_it_consumed(fit):
+    """The validated rows, in the fit's own order, are what an artifact publishes as its input (#45)."""
+    consumed = OBSERVATIONS_SCHEMA.validate(_observations()).reset_index(drop=True)
+    pd.testing.assert_frame_equal(fit.observations, consumed)
+    assert {"ac", "an"} <= set(fit.observations.columns)
+
+
+def test_a_saved_fit_keeps_the_table_it_consumed(fit, tmp_path):
+    reloaded = load_fit(save_fit(fit, tmp_path / "surface.pkl"))
+    pd.testing.assert_frame_equal(reloaded.observations, fit.observations)
+
+
+def test_a_format_two_fit_loads_without_inventing_its_input(fit, tmp_path):
+    """Format 2 predates the record. What such a fit consumed is unknown, and is never guessed.
+
+    A real format-2 pickle has no `observations` in its instance state at all, not a None, so that
+    is the shape written here.
+    """
+    import copy
+
+    import cloudpickle
+
+    format_two = copy.copy(fit)
+    del format_two.__dict__["observations"]
+    assert "observations" not in format_two.__dict__
+    path = tmp_path / "format-2.pkl"
+    with path.open("wb") as stream:
+        cloudpickle.dump({"format": 2, "fit": format_two}, stream)
+    with path.open("rb") as stream:
+        assert "observations" not in cloudpickle.load(stream)["fit"].__dict__
+    legacy = load_fit(path)
+    assert legacy.observations is None
+    assert legacy.correlation_range_km == fit.correlation_range_km
+
+
+def test_a_fit_without_its_input_is_neither_cached_nor_loaded_as_the_current_format(fit, tmp_path):
+    import cloudpickle
+
+    bare = replace(fit, observations=None)
+    with pytest.raises(ValueError, match="observation table"):
+        save_fit(bare, tmp_path / "bare.pkl")
+    path = tmp_path / "forged.pkl"
+    with path.open("wb") as stream:
+        cloudpickle.dump({"format": FIT_FORMAT, "fit": bare}, stream)
+    with pytest.raises(ValueError, match="observation table"):
+        load_fit(path)
+    without_an = replace(fit, observations=fit.observations.drop(columns="an"))
+    with path.open("wb") as stream:
+        cloudpickle.dump({"format": FIT_FORMAT, "fit": without_an}, stream)
+    with pytest.raises(ValueError, match="observation table"):
+        load_fit(path)
+
+
+def test_a_cache_whose_counts_are_not_integers_is_not_loaded_as_the_current_format(fit, tmp_path):
+    """Counts, not frequencies (§7.1b): a float `ac` is refused even where every value is integral.
+
+    `save_fit` never writes one, since the fit's table holds the contract's integer counts, so a
+    format-3 cache that holds one was not written from what the fit consumed.
+    """
+    import cloudpickle
+
+    float_ac = replace(fit, observations=fit.observations.assign(ac=fit.observations["ac"].astype(float)))
+    path = tmp_path / "float-ac.pkl"
+    with path.open("wb") as stream:
+        cloudpickle.dump({"format": FIT_FORMAT, "fit": float_ac}, stream)
+    with pytest.raises(ValueError, match="integer counts ac and an"):
+        load_fit(path)
+
+
+def test_a_format_three_cache_outlives_a_contract_revision_but_cannot_publish_under_it(fit, tmp_path):
+    """A contract revision must not strand every format-3 cache: the cache still loads (#45).
+
+    Conformance is checked where it matters, when the table is published: `serialize_observations`
+    re-validates it against the current contract, and refuses.
+    """
+    import cloudpickle
+
+    from genomeos.surfaces.fit_input import serialize_observations
+
+    earlier = replace(fit, observations=fit.observations.assign(retired_column="x"))
+    path = tmp_path / "earlier-contract.pkl"
+    with path.open("wb") as stream:
+        cloudpickle.dump({"format": FIT_FORMAT, "fit": earlier}, stream)
+    loaded = load_fit(path)
+    pd.testing.assert_frame_equal(loaded.observations, earlier.observations)
+    with pytest.raises(
+        (pandera.errors.SchemaError, pandera.errors.SchemaErrors),
+        match="'retired_column' not in DataFrameSchema",
+    ):
+        serialize_observations(loaded.observations, measurement="allele_frequency")
+    with pytest.raises(ValueError, match="contract"):
+        save_fit(earlier, tmp_path / "resaved.pkl")
+
+
 def test_owned_legacy_fit_is_reconstructed_without_refit_or_rewrite(fit, tmp_path):
     import cloudpickle
 
@@ -431,6 +701,7 @@ def test_owned_legacy_fit_is_reconstructed_without_refit_or_rewrite(fit, tmp_pat
 
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before_hash
     assert not hasattr(migrated, "prior_frequency_sd")
+    assert migrated.observations is None  # format 1 predates the recorded input
     np.testing.assert_allclose(
         migrated.predict(query[:, 0], query[:, 1])[["post_median", "post_sd"]],
         expected_post[["post_median", "post_sd"]],
@@ -468,6 +739,94 @@ def test_boolean_fit_format_is_not_misread_as_legacy_format_one(fit, tmp_path):
         cloudpickle.dump({"format": True, "fit": fit}, stream)
     with pytest.raises(ValueError, match="supported format"):
         load_fit(path)
+
+
+# --- surfaces.persistence imports in isolation (#199) ---
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _run_isolated(script: str, *args: str) -> subprocess.CompletedProcess:
+    """A clean interpreter with this checkout first on the path, so no earlier import can mask
+    an import-order failure the way a shared pytest process does."""
+    return subprocess.run(
+        [sys.executable, "-c", script, *args],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("genomeos.surfaces.persistence", "genomeos.surfaces.fit"),
+        ("genomeos.surfaces.fit", "genomeos.surfaces.persistence"),
+    ],
+)
+def test_persistence_and_fit_import_in_either_order(first, second):
+    """The module that owns `load_fit` failed to import on its own: it imported `fit` at module
+    level only to name `SurfaceFit`, and `fit` re-imports it at the bottom (#199). The `fit`
+    re-exports must stay the same objects, since nine call sites use that seam."""
+    script = f"""
+import importlib
+importlib.import_module({first!r})
+importlib.import_module({second!r})
+from genomeos.surfaces import fit, persistence
+assert fit.load_fit is persistence.load_fit
+assert fit.save_fit is persistence.save_fit
+assert fit.FIT_FORMAT == persistence.FIT_FORMAT
+"""
+    result = _run_isolated(script)
+    assert result.returncode == 0, result.stderr
+
+
+def test_persistence_imported_first_still_loads_trusted_new_and_legacy_caches(fit, tmp_path):
+    """Isolated import is only worth having if the isolated module still does its job: a fresh
+    process that imports `persistence` before anything else reloads both cache formats this
+    test wrote itself, and they predict what the live fit predicts."""
+    import cloudpickle
+
+    save_fit(fit, tmp_path / "current.pkl")
+    with (tmp_path / "legacy.pkl").open("wb") as stream:
+        cloudpickle.dump(
+            {"format": 1, "fit": SimpleNamespace(**fit.__dict__, prior_frequency_sd=9.9e99)},
+            stream,
+        )
+    lat, lon = np.array([9.0, 20.0]), np.array([0.0, 78.0])
+    expected = fit.predict(lat, lon)["post_median"].to_numpy()
+
+    script = """
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from genomeos.surfaces.persistence import load_fit
+
+directory = Path(sys.argv[1])
+current = load_fit(directory / "current.pkl")
+legacy = load_fit(directory / "legacy.pkl")
+
+from genomeos.surfaces.fit import SurfaceFit
+
+assert type(current) is SurfaceFit and type(legacy) is SurfaceFit
+assert not hasattr(legacy, "prior_frequency_sd")
+lat, lon = np.array([9.0, 20.0]), np.array([0.0, 78.0])
+np.savez(
+    directory / "reloaded.npz",
+    current=current.predict(lat, lon)["post_median"].to_numpy(),
+    legacy=legacy.predict(lat, lon)["post_median"].to_numpy(),
+)
+"""
+    result = _run_isolated(script, str(tmp_path))
+    assert result.returncode == 0, result.stderr
+    reloaded = np.load(tmp_path / "reloaded.npz")
+    np.testing.assert_allclose(reloaded["current"], expected)
+    np.testing.assert_allclose(reloaded["legacy"], expected)
+
+
 def test_observation_parameters_follow_real_posterior_ids_and_query_identity(fit):
     queries = SurveyQueries(
         observation_ids=("unseen-a", "unseen-b", "unseen-c"),
@@ -571,8 +930,12 @@ np.savez(
     after = np.load(tmp_path / "after.npz")
 
     np.testing.assert_array_equal(after["draw_ids"], np.asarray(before.draw_ids))
-    np.testing.assert_array_equal(after["mean_draws"], before.mean_draws)
-    np.testing.assert_array_equal(after["concentration"], before.concentration)
+    # The round trip must not change these numbers, but this comparison spans two processes and
+    # therefore two BLAS runs: summation order differs and the last bit can move (observed max
+    # absolute differences 1.7e-16 to 2.2e-16, #517). A tolerance one order of magnitude above
+    # that still fails on a real change: a lost cast, a dropped draw, a rewritten parameter.
+    np.testing.assert_allclose(after["mean_draws"], before.mean_draws, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(after["concentration"], before.concentration, rtol=1e-12, atol=1e-12)
 
 
 def test_save_fit_materializes_legacy_inference_data_containers(fit, tmp_path):

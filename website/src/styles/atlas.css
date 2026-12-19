@@ -491,7 +491,8 @@ html.atlas-page .site-header--compact .site-header__inner {
   font-size: 0.86rem;
 }
 
-.atlas-earth-picker__detail span {
+/* The provider only: a wordmark inside the label keeps the label's colour. */
+.atlas-earth-picker__detail > div > span {
   color: #9eb3c9;
   text-align: right;
 }
@@ -863,6 +864,22 @@ html.atlas-page .site-header--compact .site-header__inner {
   font-size: 1rem;
 }
 
+/* In the controls panel the help spans the camera row above it, so the panel's edge never clips
+   it (an 18rem box from the Keys button ran past the panel; #483). */
+.atlas-camera-actions {
+  position: relative;
+}
+
+.atlas-camera-actions .atlas-keyboard-help {
+  position: static;
+}
+
+.atlas-camera-actions .atlas-keyboard-help p {
+  right: 0;
+  left: 0;
+  width: auto;
+}
+
 .atlas-field__title,
 .atlas-check-row,
 .atlas-fieldset legend {
@@ -1028,8 +1045,48 @@ html.atlas-page .site-header--compact .site-header__inner {
 }
 
 .atlas-map-imagery-style > .atlas-field__title,
-.atlas-map-imagery-style > .atlas-check-row {
+.atlas-map-imagery-style > .atlas-check-row,
+.atlas-map-imagery-style > .atlas-control-note {
   grid-column: 1 / -1;
+}
+
+/* Why a control does not apply, or what it costs (#483). */
+.atlas-control-note {
+  margin: -0.3rem 0 0;
+  color: #9eb3c9;
+  font-size: 0.76rem;
+  line-height: 1.3;
+}
+
+.atlas-control-note--warning {
+  color: #f4c86a;
+}
+
+/* Physical relief ×, under the terrain choices of the basemap and terrain chooser (#483). */
+.atlas-relief {
+  margin-top: 0.6rem;
+  display: grid;
+  gap: 0.35rem;
+}
+
+.atlas-relief__title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.7rem;
+  color: #dce9f7;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+
+.atlas-relief input {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--color-ion);
+}
+
+.atlas-relief .atlas-control-note {
+  margin: 0;
 }
 
 .atlas-country-border-style {
@@ -1929,6 +1986,54 @@ html.atlas-page .site-header--compact .site-header__inner {
   pointer-events: auto;
 }
 
+/* The cookie settings icon (#422, AtlasCookieSettings.tsx) stands in for the
+ * site's corner icon on /app/: quiet at rest like it (CookieControl.astro).
+ * Desktop docks it in the explorer's bottom-left corner, under the controls
+ * dock, which ends one icon higher; phones dock it in the data credit row. */
+.atlas-cookie-settings {
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgb(112 230 255 / 22%);
+  border-radius: 50%;
+  background: rgb(7 24 49 / 72%);
+  color: rgb(220 232 246 / 62%);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.atlas-cookie-settings:hover,
+.atlas-cookie-settings:focus-visible,
+.atlas-cookie-settings[aria-expanded='true'] {
+  border-color: rgb(112 230 255 / 55%);
+  background: rgb(7 24 49 / 94%);
+  color: var(--color-starlight);
+}
+
+.atlas-cookie-settings:focus-visible {
+  border-radius: 50%;
+}
+
+.atlas-cookie-settings--corner {
+  position: absolute;
+  z-index: 4;
+  bottom: 1rem;
+  left: max(1rem, env(safe-area-inset-left));
+}
+
+.atlas-cookie-settings--credit {
+  display: none;
+}
+
+@media (min-width: 52.01rem) {
+  .atlas-explorer:has(> .atlas-cookie-settings--corner) .atlas-controls {
+    bottom: calc(1rem + 28px + 0.5rem);
+  }
+}
+
 .atlas-data-credit__short,
 .atlas-legend__label-short,
 .atlas-legend__heading-metric {
@@ -2809,6 +2914,28 @@ body:has(.atlas-explorer) .skip-link {
     pointer-events: auto;
   }
 
+  /* The cookie settings icon ends the credit row without growing it: the
+   * docked stack's height is what keeps the globe's centre clear (§A.1.3).
+   * Its 20 px circle overhangs the 16 px line by 3 px up and 1 px down (inside
+   * the row's bottom padding, so never onto the sheet), and a 24 px circle
+   * around it reaches no other target (WCAG 2.5.8 spacing). */
+  .atlas-cookie-settings--corner {
+    display: none;
+  }
+
+  .atlas-cookie-settings--credit {
+    width: 20px;
+    height: 20px;
+    margin: -3px 0 -1px 0.45rem;
+    display: inline-grid;
+    vertical-align: top;
+  }
+
+  .atlas-cookie-settings--credit .cookie-glyph {
+    width: 12px;
+    height: 12px;
+  }
+
   .atlas-data-credit__long {
     display: none;
   }
@@ -2889,6 +3016,20 @@ body:has(.atlas-explorer) .skip-link {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* The duration below shortens the transitions the explorer declares, which
+   * all name their properties. transition-property defaults to all, so on
+   * every other element it would turn each state change into a transition
+   * that ends only on a later frame. The scene's lift under an open credit
+   * lightbox waited for one, with the top slot over the close button, for
+   * seconds on a busy main thread (#455). :where() keeps this default under
+   * every declared transition; pseudo-elements stay outside it, where they
+   * are valid. */
+  :where(.atlas-explorer *),
+  :where(.atlas-explorer *)::before,
+  :where(.atlas-explorer *)::after {
+    transition-property: none;
+  }
+
   .atlas-explorer *,
   .atlas-explorer *::before,
   .atlas-explorer *::after {

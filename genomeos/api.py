@@ -25,6 +25,16 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+# The two association lists below predate the trait-evidence provenance policy and keep serving the
+# raw selective index: applying the policy would mean dropping rows silently (design §12) or adding
+# refusals to a deployed response, and rows ingested before checksums were recorded would all be
+# refused. docs/panukb-architecture.md, "Query paths".
+RAW_INDEX_NOTE = (
+    "Raw selective-index rows. This route does not apply the trait-evidence provenance policy "
+    "(qualified source location and recorded ingested-bytes SHA-256); "
+    "/v1/evidence/associations does, and refuses rows that fail it."
+)
+
 app = FastAPI(title="GenomeOS", version="0.1.0", lifespan=lifespan)
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(atlas_router)
@@ -101,7 +111,11 @@ def _association_out(association: Association, session: Session) -> AssociationO
     )
 
 
-@app.get("/v1/panukb/phenotypes/{phenotype_id}/top-associations", response_model=Page)
+@app.get(
+    "/v1/panukb/phenotypes/{phenotype_id}/top-associations",
+    response_model=Page,
+    description=RAW_INDEX_NOTE,
+)
 def top_associations(
     phenotype_id: int,
     population: str | None = None,
@@ -137,7 +151,7 @@ def top_associations(
     )
 
 
-@app.get("/v1/panukb/variants/{variant_id}/associations", response_model=Page)
+@app.get("/v1/panukb/variants/{variant_id}/associations", response_model=Page, description=RAW_INDEX_NOTE)
 def variant_associations(
     variant_id: str,
     limit: int = Query(100, ge=1, le=1000),

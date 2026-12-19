@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from genomeos.publication.web_format import require_known
+
 #: What the model may read about each map: its id, label and search aliases, and nothing else
 #: (design §7.1, §10 item 1). The whole list is bounded so a growing catalog cannot grow the bill.
 PROMPT_FIELDS = ("id", "label", "aliases")
@@ -20,7 +22,12 @@ MAX_PROMPT_BYTES = 8 * 1024
 
 class PublishedCatalog:
     def __init__(self, catalog: dict[str, Any], allowlist: dict[str, Any]) -> None:
-        if catalog["schema_version"] != 1 or allowlist["schema_version"] != 1:
+        # The catalog's version lives in one place, as format_version (docs/web-data-format.md,
+        # #467); the pre-#467 schema_version this adapter first read is gone. A newer MINOR may
+        # name keys this reader cannot know, so the assistant refuses to start rather than
+        # describe maps from a catalog shape it only half understands.
+        require_known(catalog)
+        if allowlist["schema_version"] != 1:
             raise ValueError("Unsupported publication catalog")
         if any(catalog[key] != allowlist[key] for key in ("hf_dataset", "hf_revision")):
             raise ValueError("Publication revision mismatch")

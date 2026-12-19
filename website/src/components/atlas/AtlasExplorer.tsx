@@ -1,6 +1,9 @@
 /** Complete client explorer and load state machine for Atlas design §11. */
 
-import 'cesium/Build/Cesium/Widgets/widgets.css';
+// The globe is a CesiumWidget in Viewer's frame (scene/globe-widget.ts, issue #446): its own CSS,
+// then the frame and credit-row rules, in widgets.css order. No other widget CSS ships.
+import 'cesium/Build/Cesium/Widgets/CesiumWidget/CesiumWidget.css';
+import 'cesium/Build/Cesium/Widgets/Viewer/Viewer.css';
 import '../../styles/atlas.css';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -42,9 +45,10 @@ import {
   type StateCorrection,
 } from '../../atlas/url-state';
 import { defaultPalette, type Metric } from '../../atlas/visual-encoding';
-import { AtlasDataCredit } from './AtlasDataCredit';
-import { AtlasChat } from './AtlasChat';
 import { restyleColdLoad } from '../../atlas/chat-rendering';
+import { AtlasChat } from './AtlasChat';
+import { AtlasCookieSettings } from './AtlasCookieSettings';
+import { AtlasDataCredit } from './AtlasDataCredit';
 import { AtlasLegend } from './AtlasLegend';
 import { AtlasStatus } from './AtlasStatus';
 import { ExplorerControls } from './ExplorerControls';
@@ -54,10 +58,13 @@ import { InspectorPanel, type InspectorSelection } from './InspectorPanel';
 import { PanelSheet } from './PanelSheet';
 import { useArtifactPipeline } from './useArtifactPipeline';
 import { nextPaint, useAtlasActivity } from './useAtlasActivity';
+import { useAtlasAnalytics } from './useAtlasAnalytics';
+import { useEarthPresentation } from './useEarthPresentation';
 import { EscapeStackProvider } from './useEscapeStack';
 import { ExplorerPanelsProvider } from './useExplorerPanels';
 import { useObservationPlaces } from './useObservationPlaces';
 import { useAtlasSceneLifecycle } from './useAtlasSceneLifecycle';
+import { useGlobeOffset } from './useGlobeOffset';
 import {
   useAtlasDataProvider,
   useContextSourceUrls,
@@ -132,6 +139,7 @@ export default function AtlasExplorer({
   const [reducedMotion, setReducedMotion] = useState(prefersReducedMotion);
   const [explorerNode, setExplorerNode] = useState<HTMLDivElement | null>(null);
   const [topSlot, setTopSlot] = useState<HTMLDivElement | null>(null);
+  const [controlsPanel, setControlsPanel] = useState<HTMLElement | null>(null);
   const {
     activity,
     begin: beginActivity,
@@ -222,6 +230,13 @@ export default function AtlasExplorer({
       return null;
     return nearestPlaceContext(candidate.value, placeCatalog);
   };
+  // #422: the inspector counts as open exactly when the PanelSheet below renders it.
+  useAtlasAnalytics({
+    catalog,
+    entityId: state?.entityId,
+    inspector: inspectorArtifact && selection ? selection.kind : undefined,
+    view: state?.view,
+  });
   useEffect(() => atlasWorker().onCrash(() => setWorkerCrashed(true)), []);
 
   useEffect(() => {
@@ -232,9 +247,18 @@ export default function AtlasExplorer({
     return () => media.removeEventListener('change', updatePreference);
   }, []);
 
+  // #452: the desktop globe is drawn centred in the open area beside the controls panel.
+  const coveredLeft = useGlobeOffset(
+    controlsPanel,
+    sceneElement,
+    sceneController,
+  );
+
   const sceneGeneration = useAtlasSceneLifecycle({
     attempt: sceneAttempt,
     bind: (controller) => {
+      // Before its first frame, so the globe starts beside the controls panel (#452).
+      controller.setLeftObstruction(coveredLeft());
       setSceneController(controller);
       setCapabilities(controller.capabilities());
       const removePick = controller.onPick((pick) => {
@@ -446,46 +470,15 @@ export default function AtlasExplorer({
     sceneController,
   ]);
 
-  useEffect(() => {
-    if (!state) return;
-    if (!sceneHasArtifact()) {
-      void scene.current?.setBasemap(state.basemap);
-      return;
-    }
-    return runSceneActivity(
-      'Changing basemap',
-      'Waiting for imagery services',
-      (controller) => controller.setBasemap(state.basemap),
-    );
-  }, [state?.basemap, sceneAttempt, sceneController]);
-
-  useEffect(() => {
-    if (state)
-      scene.current?.setMapPresentation(
-        state.basemapOpacity,
-        state.basemapBrightness,
-        state.dayNightLighting,
-      );
-  }, [
-    state?.basemapOpacity,
-    state?.basemapBrightness,
-    state?.dayNightLighting,
+  // Basemap, its appearance and day/night, physical terrain and its relief (#483).
+  const appliedTerrain = useEarthPresentation({
+    runSceneActivity,
+    scene,
     sceneAttempt,
     sceneController,
-  ]);
-
-  useEffect(() => {
-    if (!state) return;
-    if (!sceneHasArtifact()) {
-      void scene.current?.setTerrain(state.terrain);
-      return;
-    }
-    return runSceneActivity(
-      'Changing terrain',
-      'Waiting for terrain services',
-      (controller) => controller.setTerrain(state.terrain),
-    );
-  }, [state?.terrain, sceneAttempt, sceneController]);
+    sceneHasArtifact,
+    state,
+  });
 
   useEffect(() => {
     if (state) scene.current?.setLayerVisibility(state.layers);
@@ -604,6 +597,7 @@ export default function AtlasExplorer({
 
           {catalog && state ? (
             <ExplorerControls
+              appliedTerrain={appliedTerrain}
               assistant={
                 panel ? null : (
                   <AtlasChat
@@ -623,6 +617,7 @@ export default function AtlasExplorer({
               state={state}
               disabled={false}
               explorer={explorerNode}
+              panelRef={setControlsPanel}
               topSlot={topSlot}
               onEntity={chooseEntity}
               onExternalInfo={(source, signal) => {
@@ -665,6 +660,7 @@ export default function AtlasExplorer({
               onDayNightLighting={(dayNightLighting) =>
                 update({ dayNightLighting })
               }
+              onRelief={(relief) => update({ relief })}
               onTerrain={(terrain) => update({ terrain })}
               onSurfacePalette={(surfacePalette) =>
                 update({ paletteMode: 'custom', surfacePalette })
@@ -773,6 +769,7 @@ export default function AtlasExplorer({
             )}
           </PanelSheet>
           <AtlasDataCredit />
+          <AtlasCookieSettings placement="corner" />
         </div>
       </ExplorerPanelsProvider>
     </EscapeStackProvider>

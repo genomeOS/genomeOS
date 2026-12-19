@@ -1,9 +1,6 @@
 /** Loading, correction, and refusal states for Atlas design §11. */
 
-import { useContext } from 'react';
-import { AtlasScope, atlasPortalTarget } from './AtlasScope';
-
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { ContextStatus } from '../../atlas/scene/atlas-scene';
@@ -13,6 +10,7 @@ import type {
   ExplorerLoadStatus,
 } from '../../atlas/progress';
 import type { StateCorrection } from '../../atlas/url-state';
+import { AtlasScope, atlasPortalTarget } from './AtlasScope';
 import type { SceneFailure } from './useAtlasSceneLifecycle';
 
 export type { ExplorerLoadStatus } from '../../atlas/progress';
