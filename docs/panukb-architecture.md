@@ -67,6 +67,15 @@ override, preserve the encoded value, and store canonical `-log10(p)`. Generic
 
 Every list endpoint is bounded. Full matrix exports are not REST operations.
 
+The two association lists, `/v1/panukb/phenotypes/{id}/top-associations` and
+`/v1/panukb/variants/{id}/associations`, serve the raw selective index. They do not apply the
+trait-evidence provenance policy (`genomeos/evidence/policy.py`): a qualified Pan-UKB source
+location and a recorded SHA-256 of the bytes ingested. `/v1/evidence/associations` applies it and
+returns each failing row as an explicit refusal. The older routes stay as they are because applying
+the policy there would mean either dropping rows silently or adding refusals to a deployed response,
+and every row ingested before checksums were recorded would be refused. Their OpenAPI descriptions
+say so.
+
 ## Ontologies
 
 Source phenotypes remain authoritative. EFO/MONDO/HPO mappings will be separate,

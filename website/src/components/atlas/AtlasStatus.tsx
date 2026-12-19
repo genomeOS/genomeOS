@@ -1,6 +1,6 @@
 /** Loading, correction, and refusal states for Atlas design §11. */
 
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { ContextStatus } from '../../atlas/scene/atlas-scene';
@@ -10,6 +10,7 @@ import type {
   ExplorerLoadStatus,
 } from '../../atlas/progress';
 import type { StateCorrection } from '../../atlas/url-state';
+import { AtlasScope, atlasPortalTarget } from './AtlasScope';
 import type { SceneFailure } from './useAtlasSceneLifecycle';
 
 export type { ExplorerLoadStatus } from '../../atlas/progress';
@@ -68,11 +69,12 @@ function NavbarAtlasStatus({
   activity: ExplorerActivity | null;
   status: ExplorerLoadStatus;
 }) {
+  const scope = useContext(AtlasScope);
   const [target, setTarget] = useState<Element | null>(null);
 
   useEffect(() => {
-    setTarget(document.querySelector('[data-atlas-status-slot]'));
-  }, []);
+    setTarget(atlasPortalTarget(scope, '[data-atlas-status-slot]'));
+  }, [scope]);
 
   if (!target) return null;
   const ready = status === 'ready';

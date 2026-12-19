@@ -1,6 +1,6 @@
 /**
- * Build-time catalog loading for the `/app/` page (fast-load design §B.6.1). Node-only: imported by
- * `app.astro` frontmatter, never by client code. A catalog that fails the strict browser schema, or
+ * Build-time catalog loading for the Atlas pages (fast-load design §B.6.1). Node-only: imported by
+ * `lib/atlas-page.ts` for page frontmatter, never by client code. A catalog that fails the strict browser schema, or
  * whose `format_version` this client cannot read (docs/web-data-format.md), fails the build. A newer
  * MINOR builds, with a warning that the keys it adds are ignored.
  */

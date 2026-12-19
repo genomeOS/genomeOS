@@ -2,6 +2,7 @@
 
 import { TILT_HELP } from '../../atlas/camera-help';
 import { dayNightControl } from '../../atlas/earth-style-catalog';
+import { useAtlasControlId } from './AtlasScope';
 import type { SceneCapabilities } from '../../atlas/scene/atlas-scene';
 import type {
   BasemapId,
@@ -48,6 +49,7 @@ export function MapStyleControls({
   onTerrain,
   onView,
 }: MapStyleControlsProps) {
+  const controlId = useAtlasControlId();
   // Until a requested World Terrain is on the globe, the smooth globe's sun is in charge.
   const dayNight = dayNightControl(appliedTerrain);
   return (
@@ -120,14 +122,16 @@ export function MapStyleControls({
           />
         </label>
         <div className="atlas-check-row">
-          <label htmlFor="atlas-day-night-lighting">
+          <label htmlFor={controlId('atlas-day-night-lighting')}>
             <input
-              id="atlas-day-night-lighting"
+              id={controlId('atlas-day-night-lighting')}
               type="checkbox"
               checked={state.dayNightLighting}
               disabled={disabled || dayNight.disabled}
               aria-describedby={
-                dayNight.note ? 'atlas-day-night-lighting-note' : undefined
+                dayNight.note
+                  ? controlId('atlas-day-night-lighting-note')
+                  : undefined
               }
               onChange={(event) => onDayNightLighting(event.target.checked)}
             />
@@ -140,7 +144,10 @@ export function MapStyleControls({
           </InfoTip>
         </div>
         {dayNight.note && (
-          <p className="atlas-control-note" id="atlas-day-night-lighting-note">
+          <p
+            className="atlas-control-note"
+            id={controlId('atlas-day-night-lighting-note')}
+          >
             {dayNight.note}
           </p>
         )}
@@ -148,7 +155,7 @@ export function MapStyleControls({
 
       <div className="atlas-field atlas-field--range">
         <span className="atlas-field__title">
-          <label htmlFor="atlas-earth-opacity">
+          <label htmlFor={controlId('atlas-earth-opacity')}>
             Earth opacity · {Math.round(state.earthOpacity * 100)}%
           </label>
           <InfoTip label="Earth opacity">
@@ -157,7 +164,7 @@ export function MapStyleControls({
           </InfoTip>
         </span>
         <input
-          id="atlas-earth-opacity"
+          id={controlId('atlas-earth-opacity')}
           type="range"
           min="0.15"
           max="1"
@@ -217,7 +224,7 @@ export function MapStyleControls({
               <label key={view}>
                 <input
                   type="radio"
-                  name="view"
+                  name={controlId('view')}
                   value={view}
                   checked={state.view === view}
                   onChange={() => onView(view)}

@@ -1,0 +1,23 @@
+---
+import AtlasPageHead from '../../components/AtlasPageHead.astro';
+import AtlasComparison from '../../components/atlas/AtlasComparison';
+import SiteLayout from '../../layouts/SiteLayout.astro';
+import { atlasPageData } from '../../lib/atlas-page';
+
+// The same bases, inline catalog and build checks as /app/ (lib/atlas-page.ts), so both panels
+// read the artifact base the deploy gate checks.
+const atlas = atlasPageData();
+---
+
+<SiteLayout
+  title="Compare geographic evidence"
+  description="Inspect independently published geographic evidence with synchronized navigation and explicit scientific limits."
+>
+  <AtlasPageHead slot="head" data={atlas} preload={false} />
+  <AtlasComparison
+    client:load
+    artifactDataBase={atlas.artifactDataBase}
+    siteDataBase={atlas.siteDataBase}
+    cesiumToken={import.meta.env.CESIUM_TOKEN ?? ''}
+  />
+</SiteLayout>

@@ -1,0 +1,69 @@
+.atlas-comparison-intro {
+  padding: 1rem 2rem;
+}
+.atlas-comparison-intro h1 {
+  font-size: 1.8rem;
+}
+.atlas-comparison-intro p {
+  max-width: 90ch;
+}
+.atlas-comparison-intro form {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+  align-items: end;
+}
+.atlas-comparison-intro label {
+  display: grid;
+  gap: 0.4rem;
+}
+.atlas-comparison-intro select,
+.atlas-comparison-intro button {
+  padding: 0.5rem;
+  max-width: 100%;
+  color: #e4efff;
+  background: #102137;
+}
+.atlas-comparison-panels {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+.atlas-comparison-panels section {
+  min-width: 0;
+}
+.atlas-comparison-panels h2 {
+  font-size: 1rem;
+  padding: 0.5rem 1rem;
+}
+.atlas-comparison-panels .atlas-explorer {
+  min-height: 750px;
+  height: 85vh;
+}
+@media (max-width: 1100px) {
+  .atlas-comparison-panels {
+    grid-template-columns: 1fr;
+  }
+}
+/* Side by side, each explorer is about half the viewport, narrower than the
+ * full-width explorer atlas.css lays out for this viewport: the centred legend
+ * (at least 30rem) reached the data credit in the bottom-right corner, and the
+ * Cesium credits, given 100% - 50rem, wrapped into a column behind the dock.
+ * Here the bottom of each explorer stacks instead: the data credit (and the
+ * cookie icon) on the bottom row, the Cesium credits above it at full width,
+ * the legend above those, and the controls dock ends above the legend.
+ * Stacked panels are full width and keep the /app/ layout. */
+@media (min-width: 1100.02px) {
+  .atlas-comparison-panels .atlas-scene .cesium-viewer-bottom {
+    bottom: 2.6rem !important;
+    left: 1rem !important;
+    max-width: calc(100% - 2rem);
+  }
+  .atlas-comparison-panels .atlas-legend {
+    bottom: 5rem;
+  }
+  /* Outranks atlas.css's dock rule for the cookie icon corner (0,3,0). */
+  .atlas-comparison-panels section .atlas-explorer .atlas-controls {
+    bottom: 10.5rem;
+  }
+}

@@ -19,6 +19,7 @@ import pytest
 
 from genomeos.publication.web_format import WEB_FORMAT_VERSION
 from genomeos.publication.web_layout import apply_download_layout, artifact_objects
+from scripts.check_atlas_web_data import ATLAS_PAGES
 
 GRID = b"GOSA grid stand-in: two res-3 cells\n"
 RENDER = b"GOSA render stand-in: hbs-test\n"
@@ -115,16 +116,18 @@ def write_staging(root: Path, catalog: dict[str, Any] | None = None) -> dict[str
 
 
 def write_dist(root: Path, artifact_base: str, catalog: dict[str, Any] | None = None) -> Path:
-    """A built-site stand-in: /app/ with its baked data bases and inline catalog (default
-    `staged_catalog()`, `<` escaped as the build escapes it), plus the site-base files."""
-    (root / "app").mkdir(parents=True, exist_ok=True)
+    """A built-site stand-in: every page in the gate's ATLAS_PAGES, each with its baked data bases
+    and inline catalog (default `staged_catalog()`, `<` escaped as the build escapes it), plus the site-base
+    files."""
     bases = json.dumps({"artifact": artifact_base, "site": "/data/atlas/"})
     inline = json.dumps(staged_catalog() if catalog is None else catalog).replace("<", "\\u003c")
-    (root / "app" / "index.html").write_text(
-        f'<!doctype html><script type="application/json" id="atlas-data-bases">{bases}</script>\n'
-        f'<script type="application/json" id="atlas-catalog">{inline}</script>\n',
-        encoding="utf-8",
-    )
+    for page in ATLAS_PAGES:
+        (root / page).parent.mkdir(parents=True, exist_ok=True)
+        (root / page).write_text(
+            f'<!doctype html><script type="application/json" id="atlas-data-bases">{bases}</script>\n'
+            f'<script type="application/json" id="atlas-catalog">{inline}</script>\n',
+            encoding="utf-8",
+        )
     site = root / "data" / "atlas"
     (site / "external" / "gnomad").mkdir(parents=True, exist_ok=True)
     (site / "ne-50m-admin-0.geojson").write_bytes(BORDERS)
