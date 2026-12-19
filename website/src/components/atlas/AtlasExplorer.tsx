@@ -595,17 +595,6 @@ export default function AtlasExplorer({
           ref={setExplorerNode}
         >
           <div className="atlas-top-slot" ref={setTopSlot} />
-          {catalog && state && !panel && (
-            <AtlasChat
-              catalog={catalog}
-              state={state}
-              ready={status === 'ready' && !failure}
-              displayedId={activeArtifact?.id ?? ''}
-              controller={failure ? null : sceneController}
-              siteBase={import.meta.env.BASE_URL}
-              onState={setState}
-            />
-          )}
           <div
             className="atlas-scene"
             ref={sceneElement}
@@ -615,6 +604,19 @@ export default function AtlasExplorer({
 
           {catalog && state ? (
             <ExplorerControls
+              assistant={
+                panel ? null : (
+                  <AtlasChat
+                    catalog={catalog}
+                    state={state}
+                    ready={status === 'ready' && !failure}
+                    displayedId={activeArtifact?.id ?? ''}
+                    controller={failure ? null : sceneController}
+                    siteBase={import.meta.env.BASE_URL}
+                    onState={setState}
+                  />
+                )
+              }
               capabilities={capabilities}
               catalog={catalog}
               artifactDataBase={artifactDataBase}

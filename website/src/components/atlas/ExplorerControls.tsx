@@ -1,5 +1,6 @@
 /** Accessible explorer controls for Atlas design §11. */
 
+import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useAtlasControlId } from './AtlasScope';
 
@@ -34,6 +35,12 @@ import { ExplorerHeading } from './ExplorerHeading';
 import { MOBILE_QUERY, useMediaQuery } from './useMediaQuery';
 
 interface ExplorerControlsProps {
+  /**
+   * The map assistant, rendered in the sheet's own flow. It belongs here rather than floating over
+   * the scene: an absolutely positioned toggle covered the dataset info button and came before the
+   * globe in the tab order (October review of #436).
+   */
+  assistant?: ReactNode;
   capabilities: SceneCapabilities;
   catalog: AtlasCatalog;
   artifactDataBase: string;
@@ -101,6 +108,7 @@ const layerDescriptions: Record<LayerId, string> = {
 };
 
 export function ExplorerControls({
+  assistant,
   capabilities,
   catalog,
   artifactDataBase,
@@ -403,6 +411,8 @@ export function ExplorerControls({
           </div>
         </details>
       )}
+
+      {assistant}
 
       <div className="atlas-camera-actions" aria-label="Camera controls">
         <button

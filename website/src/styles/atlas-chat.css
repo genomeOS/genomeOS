@@ -1,11 +1,18 @@
+/*
+ * The assistant sits in the controls sheet's flow (ExplorerControls `assistant`). It is not
+ * positioned over the scene: a floating toggle covered the dataset info button and took the
+ * globe's place in the tab order (October review of #436).
+ */
 .atlas-chat {
-  position: absolute;
-  right: 1rem;
-  top: 5rem;
-  z-index: 20;
-  max-width: min(26rem, calc(100vw - 2rem));
+  display: block;
+  max-width: 100%;
+}
+.atlas-chat > button {
+  width: 100%;
+  text-align: left;
 }
 .atlas-chat-panel {
+  margin-top: 0.5rem;
   background: #101b2b;
   color: #eef6ff;
   padding: 1rem;
@@ -46,9 +53,4 @@
 }
 .atlas-chat-panel a {
   color: #9af9e2;
-}
-@media (max-width: 600px) {
-  .atlas-chat {
-    top: 8rem;
-  }
 }

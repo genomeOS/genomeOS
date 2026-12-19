@@ -943,6 +943,12 @@ for (const phone of PHONE_PROFILES) {
           .locator('.atlas-sheet__handle-row')
           .getByRole('button', { name: 'About map selection' }),
       ).toHaveCount(1);
+      // This build sets no PUBLIC_ATLAS_CHAT_URL, so the map assistant renders nothing at all:
+      // no dead toggle over the map and none in the sheet (map assistant design §10 item 9).
+      await expect(
+        page.getByRole('button', { name: 'Map assistant', exact: true }),
+      ).toHaveCount(0);
+      await expect(page.locator('.atlas-chat')).toHaveCount(0);
     });
 
     test('a warning banner pushes the selector below it', async ({ page }) => {

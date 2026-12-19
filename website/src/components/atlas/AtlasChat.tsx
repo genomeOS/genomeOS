@@ -1,4 +1,9 @@
-/** Private browser-memory map assistant; Atlas design §§4, 11, 16. */
+/**
+ * Private browser-memory map assistant; Atlas design §§4, 11, 16, and the map assistant design
+ * (2026-12-19) §10. Without PUBLIC_ATLAS_CHAT_URL there is no backend to ask, so the component
+ * renders nothing at all: a build with the assistant off ships no dead toggle (§10 item 9).
+ * The toggle sits in the controls flow, not over the map, so it covers no other control.
+ */
 
 import { useEffect, useRef, useState } from 'react';
 import '../../styles/atlas-chat.css';
@@ -256,6 +261,8 @@ export function AtlasChat({
     }
   }
 
+  if (!endpoint) return null;
+
   return (
     <div className="atlas-chat">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -271,9 +278,6 @@ export function AtlasChat({
             questions are sent to Google Cloud for processing. No database
             changes.
           </p>
-          {!endpoint && (
-            <p role="status">Assistant backend is not configured.</p>
-          )}
           <p role="status">{receipt}</p>
           <div role="log" aria-label="Conversation" aria-live="polite">
             {messages.map((message, index) => (
@@ -295,7 +299,7 @@ export function AtlasChat({
                 value={input}
                 maxLength={2000}
                 onChange={(event) => setInput(event.target.value)}
-                disabled={busy || !endpoint}
+                disabled={busy}
               />
             </label>
             <button
