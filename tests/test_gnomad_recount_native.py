@@ -199,6 +199,32 @@ def test_a_tee_reader_that_dies_is_the_stage_named(tmp_path, monkeypatch, record
         native_bin(vcf, BinRef("chr1", 0), fixture_stage(), tmp_path / "w")
 
 
+def test_a_stage_that_dies_of_the_stop_is_not_the_stage_named(tmp_path):
+    # When a reader fails, stopping the pipeline cuts the stream of every stage downstream of a killed
+    # one, and such a stage can exit on its own (bcftools reading a BGZF block cut short) before the kill
+    # reaches it. Its exit is the stop's doing, not a cause: the reader is still the stage named. This
+    # forces the order Linux CI hit on #510: [c] exits after [view] is killed and before [c] is polled.
+    pipeline = native._Pipeline(tmp_path, "native")
+    try:
+        view = pipeline.start("view", ["sleep", "60"])
+        c = pipeline.start("c", ["sh", "-c", "cat >/dev/null; echo 'cut short' >&2; exit 255"], upstream=view)
+        pipeline.start("guard", ["sh", "-c", "echo 'bad expression' >&2; exit 1"])
+        kill = view.kill
+
+        def kill_and_let_c_exit_first() -> None:
+            kill()
+            c.wait(timeout=30)
+
+        view.kill = kill_and_let_c_exit_first  # type: ignore[method-assign]
+        with _within(30):
+            pipeline.wait(("guard",), where="chr1:1-999999")
+    finally:
+        pipeline.close()
+    assert c.returncode == 255
+    with pytest.raises(RecountError, match=r"chr1:1-999999: \[guard\] exited with status 1: bad expression"):
+        pipeline.check("chr1:1-999999", ("view", "c", "guard"), fixture_stage())
+
+
 def test_a_tee_reader_whose_input_never_ends_fails_instead_of_hanging(tmp_path, monkeypatch):
     monkeypatch.setattr(native, "_READER_GRACE_SECONDS", 0.2)
     pipeline = native._Pipeline(tmp_path, "native")

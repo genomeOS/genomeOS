@@ -32,7 +32,8 @@ The checks run in a fixed order, and a bin is recorded only after all of them pa
 
 1. Wait for every stage, then raise on the earliest failing stage in ``_REPORT_ORDER``, with the last
    2 KB of its stderr. A stage killed by SIGPIPE only reports another stage's exit, and a stage this
-   module stopped is skipped too.
+   module stopped is skipped too: every stage still running when the pipeline is stopped, including
+   one that exits on its own on a stream the stop cut short before its own kill comes.
 2. A non-empty partial.txt raises (item 3).
 3. The +check-ploidy audit runs (item 4, ``audit_ploidy``).
 4. Only then are the lines parsed: ``check_record`` on every line (Decision 2), then the refusals and the
@@ -395,10 +396,16 @@ class _Pipeline:
         return self.procs[name]
 
     def stop_running(self) -> None:
-        for name, proc in self.procs.items():
-            if proc.poll() is None:
-                proc.kill()
-                self.stopped.add(name)
+        """Stop every stage still running, after first noting all of them as stopped.
+
+        Killing one stage cuts the stream of the stages it feeds, and one of those can then exit on its
+        own, bcftools on a BGZF block cut short, before its own kill comes. Noted first, it is still a
+        stage this module stopped, so ``check`` never names it in place of the stage that failed."""
+        running = [name for name, proc in self.procs.items() if proc.poll() is None]
+        self.stopped.update(running)
+        for name in running:
+            if self.procs[name].poll() is None:
+                self.procs[name].kill()
 
     def wait(self, readers: Sequence[str] = (), *, where: str = "") -> None:
         """Wait for every stage. A failed tee reader stops the rest, which could block on its pipe; a reader
