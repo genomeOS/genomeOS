@@ -221,6 +221,8 @@ Rebuild the Atlas stores from fixtures (the end-to-end check):
 ```bash
 rm -rf data/registry-fixture-v1 data/observations   # releases are immutable; see below
 python scripts/build_registry.py --hgdp tests/fixtures/hgdp_populations.tsv \
+  --literature-populations tests/fixtures/literature/promotable/populations.tsv \
+  --literature-aliases tests/fixtures/literature/promotable/aliases.tsv \
   --release-version 0.1.0 --out data/registry-fixture-v1
 python scripts/build_observations.py --registry data/registry-fixture-v1 \
   --gnomad tests/fixtures/gnomad_hgdp_1kg_freqs.tsv \
