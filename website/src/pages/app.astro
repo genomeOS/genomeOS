@@ -2,26 +2,11 @@
 import AtlasPageHead from '../components/AtlasPageHead.astro';
 import AtlasExplorer from '../components/atlas/AtlasExplorer';
 import SiteLayout from '../layouts/SiteLayout.astro';
-import {
-  dataStoreBaseFrom,
-  latestDataStoreCatalog,
-} from '../lib/data-store-release';
 import { atlasPageData } from '../lib/atlas-page';
 
-// fast-load design §B.4 and design 2026-10-07 §C.1.4: the bases, inline catalog and build checks
-// that /app/compare/ shares (lib/atlas-page.ts).
+// fast-load design §B.4 and design 2026-10-07 §C.1.4: the bases, inline catalog, data-store
+// release and build checks that /app/compare/ shares (lib/atlas-page.ts).
 const atlas = atlasPageData();
-// Atlas data platform step 1.13: "Query in your browser" attaches the newest committed release's
-// catalog. A malformed or stray file in the releases directory fails the build; no catalog yet
-// renders no panel. The e2e build reads the fixture release (DATA_STORE_RELEASES_DIR) from the
-// loopback store (PUBLIC_DATA_STORE_BASE_URL); every other build, the committed data store.
-const dataStoreCatalog = latestDataStoreCatalog(
-  process.env.DATA_STORE_RELEASES_DIR || '../data/releases',
-  dataStoreBaseFrom(
-    import.meta.env.PUBLIC_DATA_STORE_BASE_URL,
-    process.env.ATLAS_CATALOG_PATH,
-  ),
-);
 ---
 
 <SiteLayout
@@ -35,7 +20,7 @@ const dataStoreCatalog = latestDataStoreCatalog(
     client:load
     artifactDataBase={atlas.artifactDataBase}
     cesiumToken={import.meta.env.CESIUM_TOKEN ?? ''}
-    dataStoreCatalog={dataStoreCatalog}
+    dataStoreCatalog={atlas.dataStoreCatalog}
     siteDataBase={atlas.siteDataBase}
   />
 </SiteLayout>

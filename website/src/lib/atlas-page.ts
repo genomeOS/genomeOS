@@ -16,6 +16,11 @@ import {
   assertRequestStallOverride,
   loadPageCatalog,
 } from './catalog-build';
+import {
+  dataStoreBaseFrom,
+  latestDataStoreCatalog,
+  type DataStoreCatalogRef,
+} from './data-store-release';
 import { artifactDataBaseFrom, assertDataBase, dataOrigin } from './data-url';
 import { sitePath } from './paths';
 
@@ -33,6 +38,13 @@ export interface AtlasPageData {
   catalogJson: string;
   /** The origin a `<link rel="preconnect">` names, or null for a same-origin artifact base. */
   preconnect: string | null;
+  /**
+   * The newest committed data-store release's catalog (data platform step 1.13), or null when
+   * there is none. `/app/` gives it to the browser query panel; `/app/compare/` renders no panel
+   * and passes null. Resolved here because a page reads no environment variable of its own
+   * (review of #432).
+   */
+  dataStoreCatalog: DataStoreCatalogRef | null;
 }
 
 /** The bases, inline catalog and checks for one Atlas page. A violation fails the build. */
@@ -61,5 +73,15 @@ export function atlasPageData(): AtlasPageData {
     ),
     catalogJson,
     preconnect: dataOrigin(artifactDataBase),
+    // A malformed or stray file in the releases directory fails the build; no release yet is null.
+    // The e2e build reads the fixture release from the loopback store, every other build the
+    // committed data store.
+    dataStoreCatalog: latestDataStoreCatalog(
+      process.env.DATA_STORE_RELEASES_DIR || '../data/releases',
+      dataStoreBaseFrom(
+        import.meta.env.PUBLIC_DATA_STORE_BASE_URL,
+        process.env.ATLAS_CATALOG_PATH,
+      ),
+    ),
   };
 }
