@@ -10,6 +10,8 @@
  * - The built page (vitest builds without analytics) draws the gate removed, keeps the
  *   disclosure ledger with every pinned string, and loads nothing third-party.
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 
 import { describe, expect, it } from 'vitest';
@@ -253,6 +255,39 @@ describe('the built privacy page (a build without analytics)', () => {
   it('loads nothing: no image, frame or remote source in the figure', () => {
     expect(figure).not.toMatch(/<(img|iframe|object|embed|video|audio)\b/);
     expect(figure).not.toMatch(/\s(src|href)="(https?:)?\/\//);
+  });
+
+  it('adds the map assistant row only to a build that has the assistant', () => {
+    expect(html).not.toContain('id="map-assistant"');
+    expect(html).not.toContain('Vertex AI');
+    // The row itself, in the page source, behind the switch the Atlas panel uses (#436).
+    const source = readFileSync(
+      path.resolve(import.meta.dirname, '../src/pages/privacy.astro'),
+      'utf8',
+    );
+    expect(source).toContain(
+      'const assistant = Boolean(import.meta.env.PUBLIC_ATLAS_CHAT_URL);',
+    );
+    const row = textOf(
+      source.slice(
+        source.indexOf('assistant && ('),
+        source.indexOf('id="your-choice"'),
+      ),
+    );
+    for (const pin of [
+      'go from our server to Google’s Vertex AI',
+      'up to four earlier ones, the open map’s name and a scrambled code',
+      'standing for your browser session',
+      'never your location or the places you look at',
+      'Google doesn’t train on them',
+      'cache them for up to 24 hours',
+      'up to 90 days only if its abuse checks flag them',
+      'We keep no questions or answers',
+      'how many tokens it used',
+      'sets a 24-hour session cookie',
+      '__Host-genomeos-chat',
+    ])
+      expect(row, pin).toContain(pin);
   });
 
   it('keeps the twelve disclosure rows, with the fallback note first', () => {
