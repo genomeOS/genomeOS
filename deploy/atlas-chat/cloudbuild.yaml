@@ -1,0 +1,17 @@
+# Cloud Build config for the map assistant image (P12 map assistant design 2026-12-19 §8).
+# scripts/provision_atlas_chat.py submits it with _IMAGE=<region>-docker.pkg.dev/<project>/atlas-chat/atlas-chat:<commit>
+# and --ignore-file=deploy/atlas-chat/gcloudignore, so the upload holds only what Dockerfile.chat copies.
+# The Dockerfile has a non-default name, so the build names it with -f. BuildKit reads the
+# per-Dockerfile ignore file (Dockerfile.chat.dockerignore) for the build context.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    env:
+      - DOCKER_BUILDKIT=1
+    args:
+      - build
+      - --file=Dockerfile.chat
+      - --tag=${_IMAGE}
+      - --label=org.opencontainers.image.revision=${_REVISION}
+      - .
+images:
+  - ${_IMAGE}

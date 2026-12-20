@@ -3,6 +3,7 @@
  * the globe: terrain draping design, "How existing features behave" (#483).
  */
 
+import type { ReactNode } from 'react';
 import { useContext } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -44,6 +45,12 @@ import { MOBILE_QUERY, useMediaQuery } from './useMediaQuery';
 interface ExplorerControlsProps {
   /** The terrain on the globe, which can lag or differ from `state.terrain` (#483). */
   appliedTerrain: TerrainId;
+  /**
+   * The map assistant, rendered in the sheet's own flow. It belongs here rather than floating over
+   * the scene: an absolutely positioned toggle covered the dataset info button and came before the
+   * globe in the tab order (October review of #436).
+   */
+  assistant?: ReactNode;
   capabilities: SceneCapabilities;
   catalog: AtlasCatalog;
   artifactDataBase: string;
@@ -117,6 +124,7 @@ const layerDescriptions: Record<LayerId, string> = {
 
 export function ExplorerControls({
   appliedTerrain,
+  assistant,
   capabilities,
   catalog,
   artifactDataBase,
@@ -445,6 +453,8 @@ export function ExplorerControls({
           }}
         />
       )}
+
+      {assistant}
 
       <div className="atlas-camera-actions" aria-label="Camera controls">
         <button

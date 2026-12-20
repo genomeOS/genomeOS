@@ -26,6 +26,8 @@ export function setup(): void {
       // #422: unit tests read a build without analytics (tests/analytics-build.test.ts), whatever
       // the shell exports.
       PUBLIC_GA_MEASUREMENT_ID: '',
+      // #436: nor the Atlas map assistant, so the privacy ledger keeps its twelve rows.
+      PUBLIC_ATLAS_CHAT_URL: '',
     },
     stdio: 'inherit',
   });
