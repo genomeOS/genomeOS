@@ -79,6 +79,7 @@ import {
 interface AtlasExplorerProps extends ComparisonExplorerProps {
   artifactDataBase: string;
   cesiumToken?: string;
+  dataStoreCatalog: Parameters<typeof ExplorerControls>[0]['dataStoreCatalog'];
   siteDataBase: string;
 }
 
@@ -88,6 +89,7 @@ bootAtlas();
 export default function AtlasExplorer({
   artifactDataBase,
   cesiumToken = '',
+  dataStoreCatalog,
   siteDataBase,
   initialQuery,
   dataProvider,
@@ -546,20 +548,18 @@ export default function AtlasExplorer({
 
   const update = (change: Partial<ExplorerState>) =>
     setState((current) => (current ? { ...current, ...change } : current));
-
   const chooseEntity = (id: string) => {
     const ref = catalog?.artifacts.find((candidate) => candidate.id === id);
     if (!ref) return;
     update({ artifactVersion: artifactVersion(ref), entityId: id });
   };
 
-  const chooseLayer = (layer: LayerId, visible: boolean) => {
+  const chooseLayer = (layer: LayerId, visible: boolean) =>
     setState((current) =>
       current
         ? { ...current, layers: { ...current.layers, [layer]: visible } }
         : current,
     );
-  };
 
   const chooseElevation = (enabled: boolean) => {
     setViewNotice(null);
@@ -614,6 +614,7 @@ export default function AtlasExplorer({
               capabilities={capabilities}
               catalog={catalog}
               artifactDataBase={artifactDataBase}
+              dataStoreCatalog={dataStoreCatalog}
               state={state}
               disabled={false}
               explorer={explorerNode}

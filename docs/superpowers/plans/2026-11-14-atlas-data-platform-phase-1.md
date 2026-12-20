@@ -89,7 +89,7 @@
 - **Build stages** run in the order `meta`, `reference`, `measured`, `fit_inputs`, `inferred`, each taking a `BuildContext`.
 - **Inputs.** `genomeos.inputs` lists data only: store keys, `manifests/<R>.json` and `git:<path>`. Code never adds a source. A `git:` input's sources come from the reviewed `provenance.GIT_INPUT_SOURCES`, and an unlisted git path fails.
 - **Check 9 (was F3).** It accepts a committed `manifests/<R>.json` and a `git:<path>` whose sha256 is that file at the stamped `genomeos.git_sha`. Task 11 amends §2.7 check 9 in its own commit.
-- **Sources of `meta/` (§9).** `meta.release_objects` and `meta.sources` take the manifests as inputs, so they carry every source. `meta.served` also takes each served artifact's `manifest.json` key, so it carries those artifacts' sources plus `genomeos`. `meta.withdrawn` carries `genomeos` plus its listed objects' sources. Task 11's amendment commit narrows §9's "`catalog/` and `meta/` carry every source" to `catalog/`, `meta.release_objects` and `meta.sources`.
+- **Sources of `meta/` (§9).** `meta.release_objects` and `meta.sources` take the manifests as inputs, so they carry every source. `meta.served` also takes each served artifact's `manifest.json` key, so it carries those artifacts' sources plus `genomeos`. `meta.withdrawn` carries `genomeos` plus its listed objects' sources. Task 11's amendment commit narrows §9's "`catalog/` and `meta/` carry every source" to `catalog/`, `meta.release_objects` and `meta.sources`. `catalog/` takes every pass-1 object as an input, since `meta.release` names the manifest's key (Task 13, pass 6).
 - **Step order.** 1.8 (Task 16) runs before 1.7 (Tasks 17–18), which read its harvests. Step 1.5 publishes nothing on its own.
 - **`measured.ingests` key** is `(table, source, ingest_version)`, because two AFND adapters emit `afnd`/`afnd-2026-08` (cytokine alleles and KIR carriers). Task 19 amends §2.4 in its own commit.
 - **Withdrawals (§2.9, was F11).** Every view over files reads `read_parquet(<files>, filename = true)` and anti-joins the withdrawn files' URLs or local paths. The `inferred` views also anti-join by withdrawn `cells.parquet` path. Check 7 still refuses a catalog that lists a withdrawn key, so the file-level anti-join guards old catalogs and a regressed check 7.
@@ -637,6 +637,7 @@ def test_the_first_epoch_partitions_cells_by_res_and_base_cell(fixture):
   - `catalog_urls(sql: str) -> tuple[str, ...]`, `catalog_local_paths(sql: str) -> tuple[str, ...]`
   - `check_catalog(sql: str, tables_json: bytes, objects: Mapping[str, dr.ReleaseObject], withdrawn_keys: frozenset[str]) -> None` (check 7)
 - `checks.check_release_tables(data_root: Path, objects: Sequence[dr.ReleaseObject], *, manifests: Sequence[Mapping[str, Any]], repo_root: Path, new_sources: Mapping[str, tuple[str, ...]]) -> None`: checks 1, 2, 6, 9 and 10; each error reads "check <n>: <file>: …".
+  Check 6 runs `inferred.check_cells_equal` over every `inferred.cells_by_cell` object in the release, every epoch's parts in one call, so an artifact whose cells sit in two epochs fails on its count.
 - `writer.build_catalog_db(sql: str, out: Path, *, data_root: Path) -> Path`.
 - `build(..., catalog: bool = False)`; `main` passes `True`.
 - `smoke_catalog`:
@@ -664,7 +665,7 @@ def test_the_first_epoch_partitions_cells_by_res_and_base_cell(fixture):
 3. Build `atlas.duckdb` twice. Identical bytes are required ("two builds differ").
 4. Write `tables.json`, then run check 7.
 5. Refuse a stray `catalog/` file.
-6. `catalog.sql` goes in git, with the union of the sources of what it lists.
+6. `catalog.sql` goes in git. `meta.release` names the manifest's key and `cite_as` cites it, so the three `catalog/` files carry the union of the sources of every pass-1 object, which is the manifest's `sources` block (§9). The listed files' sources alone would miss a source first published in this release that no `tables/` file derives from.
 7. Write the final manifest.
 
 `main` prints `catalog: <n> views over <m> files; atlas.duckdb <bytes:,> bytes, identical over two builds`.
@@ -698,11 +699,12 @@ def test_building_the_catalog_reads_only_local_copies(catalog_tree):
     - one sha256 under both `measured/` and `inferred/` → `"check 2: .*both"`;
     - a part at `h3_r0=8019fffffffffff` holding a Lagos row → `"check 2: .*h3_r0"`;
     - a `cells_by_cell` part with one `post_mean` changed → `"check 6: .*checksum"`;
+    - one artifact's cells in two epochs (its parts copied under a second `epoch=`) → `"check 6: .*count"`;
     - an input key in no manifest → `"check 9: .*releases/"`;
     - a file without `genomeos.sources` → `"check 9: .*genomeos.sources"`;
     - an artifact row whose `fit_input_evidence` is null → `"check 10: .*fit_input_evidence"`.
   - `tests/test_build_data_release.py`:
-    - `test_the_release_lists_the_catalog`: `catalog/catalog.sql` is `application/sql` and in git; `catalog/atlas.duckdb` is `application/octet-stream` and not; every URL in `catalog.sql` is a manifest key; `catalog.sql`'s sources include `genereviews`, `non_commercial` (call 16).
+    - `test_the_release_lists_the_catalog`: `catalog/catalog.sql` is `application/sql` and in git; `catalog/atlas.duckdb` is `application/octet-stream` and not; every URL in `catalog.sql` is a manifest key; `catalog.sql`'s sources include `genereviews`, `non_commercial` (call 16); each `catalog/` file's sources equal `sorted(manifest["sources"])`, `cpic` included (§9).
     - `test_a_stray_catalog_file_is_refused`: `data/catalog/notes.txt` → "catalog/".
     - `test_two_differing_catalog_builds_are_refused`: `writer.build_catalog_db` monkeypatched to append a byte on its second call → "two builds differ".
   - `tests/test_smoke_catalog.py`:
@@ -813,7 +815,8 @@ def test_building_the_catalog_reads_only_local_copies(catalog_tree):
   - Field rules, each a hard error naming the field: `source` is a `REVIEWED_SOURCES` key; `harvest_version` is `YYYY-MM` or `YYYY`; `files` is non-empty, sorted by name and unique, each name one path segment and each sha256 64 lowercase hex; `upstream_url` is `https://`; `copied_from` is `None` or `hf://datasets/bschilder/genomeos-data@<40 hex>/<path>`; `retrieved_at` is `YYYY-MM-DD` or `NOT_RECORDED`; `fetch_command` is non-blank.
   - `harvest_path(harvest: RawHarvest, name: str) -> str`, `RAW_HARVESTS: tuple[RawHarvest, ...]` and `check_raw_harvests(records: Sequence[dr.FileRecord], harvests: Sequence[RawHarvest]) -> None`.
   - `EXTERNAL_CACHE_SOURCES = ("alphagenome", "dbsnp", "gnomad")` and `check_external_cache(path: str, document: object) -> None`, which refuses any key from `commercial_use.KNOWN_NON_COMMERCIAL_FIELDS[source]` at any depth: "split out <field> before publishing (R5, design §4.3)".
-- `build(..., raw_harvests: Sequence[RawHarvest] = (), catalog: bool = False)`; `main` passes `rh.RAW_HARVESTS`.
+  - `EXTERNAL_CACHES: tuple[tuple[str, str], ...]`: each `cache_file` `public-artifacts.json` names, under `store/`, pinned to the `cache_sha256` the served web catalog (`website/public/data/atlas/catalog.json`) records. `cache_sha256(document: object) -> str` is that digest, of the canonical JSON, so a cache's indentation does not change it. `check_external_caches(documents: Mapping[str, object], caches: Sequence[tuple[str, str]]) -> None` runs `check_external_cache` on each cache. It then refuses a cache the Atlas does not serve ("serves no such cache"), other content ("is not the <sha256> the Atlas serves") and a missing served cache ("the release lacks it").
+- `build(..., raw_harvests: Sequence[RawHarvest] = (), external_caches: Sequence[tuple[str, str]] = (), catalog: bool = False)`; `main` passes `rh.RAW_HARVESTS` and `rh.EXTERNAL_CACHES`, so a release without the served caches fails before its manifest is written.
 
 - [ ] **Test:**
 ```python
@@ -830,6 +833,8 @@ def test_the_real_harvest_roster():
     - `test_the_legacy_afnd_table_is_not_a_harvest`.
     - `test_every_real_harvest_has_64_hex_digests_and_recorded_terms`.
     - `test_an_external_cache_carrying_a_non_commercial_field_is_refused`: an `alphagenome` document with `top_attributions` → "top_attributions"; a `gnomad` one with `spliceai` → "spliceai".
+    - `test_the_real_cache_pins_are_the_caches_the_atlas_serves`: `EXTERNAL_CACHES` equals the served catalog's `cache_url` → `cache_sha256`, its paths are `public-artifacts.json`'s `cache_file`s, and each served copy hashes to its pin.
+    - `test_a_cache_is_pinned_to_its_served_content`: the served gnomAD document passes; the same with `schema_version` 1 → "the Atlas serves". Also a missing served cache → "the release lacks it", and an unserved one → "serves no such cache".
   - `tests/test_access_policy.py`:
     - `test_the_section_4_2_constants`: the four values above.
     - `test_an_object_over_1_gib_is_refused_from_a_harvest`: `(1 << 30) + 1` bytes → "R5–R7", while `1 << 30` passes.
@@ -838,6 +843,7 @@ def test_the_real_harvest_roster():
     - `test_a_harvest_root_that_is_absent_locally_is_a_hard_error` → "fetch it first".
     - `test_the_gnomad_hgdp_1kg_terms_are_recorded`: `explicitly_open`; `CC0-1.0`; the note has "reidentify", "SpliceAI" and "tool's name"; `non_commercial` false.
     - `test_the_external_cache_terms_copy_the_web_catalogs_commercial_use`: for each cache source, `terms.status`, `checked_at`, `terms_url` and `recorded_in` equal the `commercial_use` block in `website/src/atlas/public-artifacts.json`.
+    - `test_cli_refuses_a_tree_without_the_served_caches_before_writing`: `main` with the real `EXTERNAL_CACHES` → exit 1, "the release lacks it", no release file.
 - [ ] **Run** `python -m pytest tests/test_raw_harvests.py tests/test_access_policy.py tests/test_build_data_release.py -q`. Expected: `ModuleNotFoundError: No module named 'genomeos.publication.raw_harvests'`.
 - [ ] **Implement.** Add the source verbatim:
 ```python
@@ -855,7 +861,7 @@ def test_the_real_harvest_roster():
 - [ ] **Pin the real files from evidence:**
   - AFND and MAP: `raw/{afnd_frequencies.tsv, map_hbs_surveys.csv, map_g6pd_surveys.csv}` from HF `bschilder/genomeos-data` at `6e77ef278e71fbb86dafd252f4cecc824388f5fc`, the revision the served catalog cites. Their sha256s must equal the released `store/INVENTORY.json`'s (`2436932578…`, `ab92edd3…`, `ad473661…`).
   - WorldPop: read the grid manifest `store/population/worldpop-res4-2020-plus-cok.parquet.manifest.json` from HF at the same revision; its sha256 must be `0571f6d668f6a062ce47ee177ab1902ad4a71d970b866608a725ce6539fecb39` (1,218 B), as `store/INVENTORY.json` records. Fetch the rasters through `scripts/fetch_worldpop.py`, pinned to its `input_rasters[]`. Stop on a mismatch.
-  - External caches: `store/external/{gnomad/chr11-5227002-t-a.json, dbsnp/rs334.json, alphagenome/chr11-5227002-t-a.json}` from HF at the same revision, the three `cache_file`s `public-artifacts.json` names. gnomAD's and dbSNP's sha256s must equal INVENTORY's (`52bfeade…`, `49ef3850…`); AlphaGenome's postdates it, so record its sha256 in the PR.
+  - External caches: `store/external/{gnomad/chr11-5227002-t-a.json, dbsnp/rs334.json, alphagenome/chr11-5227002-t-a.json}`, the three `cache_file`s `public-artifacts.json` names. They come from the publishing machine's `data/store/external/`, the source caches the Atlas web export read, not from HF. HF at that revision holds no AlphaGenome cache. Its gnomAD cache (INVENTORY's `52bfeade…`, hashed 2026-09-07) predates the schema-2 payload the Atlas serves (`retrieved_at` 2026-09-08T15:19:40Z), and `export_atlas_web.py` serves only schema 2. Only HF's dbSNP cache (`49ef3850…`) is the served content. `rh.EXTERNAL_CACHES` pins each cache to the served `cache_sha256`, and the release build refuses a missing cache or one with other content.
   - `retrieved_at`: a date only where a committed record states one.
   - Part B of Task 7's issue: add the gnomAD TSV harvest only if the owner supplied the file and its upstream; otherwise nothing from part B.
 - [ ] **Verify.** `python scripts/build_data_release.py --release 2099-01-01 --out "$SCRATCH/release.json" --no-git`. Each harvest and cache has its source, and every object is ≤ 1,073,741,824 B.
@@ -1381,7 +1387,7 @@ def test_loading_refuses_a_posterior_whose_variables_are_not_the_rebuilt_models(
   - Task 18's TSV is committed, or the owner has written that release 2 ships without it (then 2.6 waits).
   - Release 1 verifies remotely.
 - [ ] **Build.**
-  - Fetch, place the harvests and caches as in Task 16, and download the served JSON into `$SCRATCH/web`.
+  - Fetch and place the harvests as in Task 16. Copy the three caches from the publishing machine's `data/store/external/` (the source caches the Atlas serves, gnomAD schema 2; not the HF copies). The build refuses any whose content is not the served `cache_sha256`. Record all three files' sha256s in the PR. Download the served JSON into `$SCRATCH/web`.
   - `python scripts/build_tables.py --release <R2> --web-observations "$SCRATCH/web"`. Expected:
     - `meta.release_objects` has 245 + 248 + 431 rows, and `meta.sources` 21;
     - three reference folders, three measured parts plus `ingests`;

@@ -152,7 +152,8 @@ budgets converged ([#111](https://github.com/genomeOS/genomeOS/issues/111)). The
 absent from artifacts published before that record existed — immutability (§5) forbids
 back-filling them — and their absence means the budget was not recorded, not that it was small.
 `genomeos.surfaces.artifacts.sampling_budget(manifest)` returns the budget, or `None` for those
-older artifacts. Artifacts are keyed `(variant_id, model_version, data_version)` and are
+older artifacts. Those are all format 3 or earlier: every format-4 manifest records the budget,
+and one without it is refused on read. Artifacts are keyed `(variant_id, model_version, data_version)` and are
 immutable: a refit publishes alongside rather than overwriting, so an older citation keeps
 resolving.
 

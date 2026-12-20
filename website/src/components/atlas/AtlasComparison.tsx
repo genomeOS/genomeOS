@@ -231,6 +231,7 @@ export default function AtlasComparison({
               <AtlasExplorer
                 key={`left:${queries.left}`}
                 panel="left"
+                dataStoreCatalog={null}
                 onReady={leftBecameReady}
                 initialQuery={queries.left}
                 writeUrl={false}
@@ -252,6 +253,7 @@ export default function AtlasComparison({
                 <AtlasExplorer
                   key={`right:${queries.right}`}
                   panel="right"
+                  dataStoreCatalog={null}
                   initialQuery={queries.right}
                   writeUrl={false}
                   navigation={navigation}

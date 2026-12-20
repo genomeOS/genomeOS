@@ -4,8 +4,8 @@ import AtlasExplorer from '../components/atlas/AtlasExplorer';
 import SiteLayout from '../layouts/SiteLayout.astro';
 import { atlasPageData } from '../lib/atlas-page';
 
-// fast-load design §B.4 and design 2026-10-07 §C.1.4: the bases, inline catalog and build checks
-// that /app/compare/ shares (lib/atlas-page.ts).
+// fast-load design §B.4 and design 2026-10-07 §C.1.4: the bases, inline catalog, data-store
+// release and build checks that /app/compare/ shares (lib/atlas-page.ts).
 const atlas = atlasPageData();
 ---
 
@@ -20,6 +20,7 @@ const atlas = atlasPageData();
     client:load
     artifactDataBase={atlas.artifactDataBase}
     cesiumToken={import.meta.env.CESIUM_TOKEN ?? ''}
+    dataStoreCatalog={atlas.dataStoreCatalog}
     siteDataBase={atlas.siteDataBase}
   />
 </SiteLayout>

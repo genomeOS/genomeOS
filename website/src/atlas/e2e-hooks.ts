@@ -10,7 +10,8 @@
  * the same point (owner decision 2026-11-14 on #483). The country labels' reader tells a browser
  * test which labels the globe's horizon hides and where each one draws, and when asked records the
  * shown labels of every frame from the first label added (Atlas design §11; owner report
- * 2026-11-16).
+ * 2026-11-16). The browser SQL hook opens the pinned DuckDB-WASM, so a browser test can measure
+ * how it reads the data store (Atlas data platform design 2026-10-18 §3.1, step 1.13).
  * Each is inert unless the build sets `PUBLIC_ATLAS_E2E_HOOKS=1`, which only `npm run build:e2e`
  * may do (`assertE2eHooks`, lib/catalog-build.ts), so no production build carries them.
  */
@@ -23,6 +24,7 @@ import type {
   TerrainProvider,
 } from 'cesium';
 
+import type { BrowserSql } from './browser-sql/engine';
 import type { AtlasImageryLayerName } from './geometry/raster/types';
 import type { AtlasPick, DrapeStats } from './scene/types';
 
@@ -46,6 +48,8 @@ declare global {
     __atlasRevealWaveHold?: number | null;
     /** Reads the camera's motion, so a browser test can wait out a flight. */
     __atlasCameraMotion?: () => CameraMotion;
+    /** Opens the pinned DuckDB-WASM, so a browser test can measure how it reads the data store. */
+    __atlasBrowserSql?: BrowserSqlTestHook;
     /** Set by a browser test before the page loads: World Terrain becomes a synthetic cone. */
     __atlasSyntheticTerrain?: boolean;
     /** Reads the globe's terrain, lighting and camera, once the synthetic terrain is requested. */
@@ -83,6 +87,26 @@ declare global {
      */
     __atlasCountryLabelFrames?: CountryLabelFrame[];
   }
+}
+
+export interface BrowserSqlTestHook {
+  open(): Promise<BrowserSql>;
+}
+
+/**
+ * Publishes `window.__atlasBrowserSql` in the e2e build; nothing elsewhere. The browser SQL engine
+ * loads by dynamic `import()` on the first `open()` (Atlas data platform design 2026-10-18 §3.1,
+ * step 1.13).
+ */
+export function publishBrowserSqlTestHook(): void {
+  if (
+    import.meta.env.PUBLIC_ATLAS_E2E_HOOKS !== '1' ||
+    typeof window === 'undefined'
+  )
+    return;
+  window.__atlasBrowserSql = {
+    open: async () => (await import('./browser-sql/engine')).openBrowserSql(),
+  };
 }
 
 /** One country label, as `window.__atlasCountryLabels` reports it. */
