@@ -27,6 +27,8 @@ only source that prints them) and blank elsewhere.
 
 **Rows overlap in one place.** The Sugarman pan-ethnic total includes the six ethnic groups and 2,798
 mixed/other and 17,235 "not provided" people. Do not pool the pan-ethnic row with the group rows.
+`part_of` names the broader row a group row is contained in (`us-pan-ethnic` for the six groups), so a
+scorer can exclude overlapping rows without reading a note.
 
 **Assay and geography.** 18 rows are carrier screening offered to pregnant women or other
 reproductive-age individuals in a defined place (Taiwan, Gansu, Dongguan, Shenzhen, Chongqing, Ningde,
@@ -57,6 +59,7 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
     "place_id",
     "place",
     "iso3",
+    "part_of",
     "design_class",
     "design_detail",
     "n_tested",
@@ -118,10 +121,10 @@ def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
         raise ValueError(f"duplicate place_id values: {', '.join(duplicated)}")
     if (frame["carriers"] > frame["n_tested"]).any():
         raise ValueError("carriers exceeds n_tested in at least one row")
-    if (frame["carriers"] <= 0).any() or (frame["n_tested"] <= 0).any():
+    if (frame["carriers"] < 0).any() or (frame["n_tested"] <= 0).any():
         raise ValueError("counts out of range")
-    if not ((frame["carrier_frequency"] > 0) & (frame["carrier_frequency"] < 1)).all():
-        raise ValueError("carrier_frequency must be a proportion in (0, 1)")
+    if not ((frame["carrier_frequency"] >= 0) & (frame["carrier_frequency"] < 1)).all():
+        raise ValueError("carrier_frequency must be a proportion in [0, 1)")
 
     expected = frame["carriers"] / frame["n_tested"]
     if (frame["carrier_frequency"] - expected).abs().max() > 1e-5:

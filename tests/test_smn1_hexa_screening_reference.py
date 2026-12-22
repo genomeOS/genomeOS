@@ -6,6 +6,10 @@ regression: the Sugarman detection-adjusted risk must not be mistaken for the ob
 overlapping rows must stay flagged, and the one row without a DOI must be the only one.
 """
 
+import tempfile
+from pathlib import Path
+
+import pandas as pd
 import pytest
 
 from genomeos.reference import hexa_screening, smn1_screening
@@ -117,7 +121,7 @@ def test_smn1_the_six_core_programmes_print_the_numbers_they_are_recorded_with(s
     assert by.loc["nanjing", "n_tested"] == 13069 and by.loc["nanjing", "carriers"] == 231
     assert by.loc["shanghai", "n_tested"] == 4719 and by.loc["shanghai", "carriers"] == 90
     assert by.loc["liuzhou-guangxi", "n_tested"] == 4931 and by.loc["liuzhou-guangxi", "carriers"] == 61
-    riyadh = by.loc["riyadh-saudi-arabia"]
+    riyadh = by.loc["saudi-arabia"]
     assert riyadh["n_tested"] == 4198 and riyadh["carriers"] == 108
     assert by.loc["seoul-korea", "n_tested"] == 1581 and by.loc["seoul-korea", "carriers"] == 29
 
@@ -137,7 +141,7 @@ def test_hexa_is_the_seven_rows_from_six_sources(hexa):
     assert hexa["source_pmid"].nunique() == 6
     assert hexa["design_class"].value_counts().to_dict() == {"carrier_screening": 7}
     assert set(hexa["design_class"]) <= HEXA_DESIGNS
-    assert hexa["reading_level"].value_counts().to_dict() == {"full_text": 3, "abstract": 4}
+    assert hexa["reading_level"].value_counts().to_dict() == {"full_text": 5, "abstract": 2}
 
 
 def test_hexa_frequency_recomputes_from_its_counts(hexa):
@@ -187,11 +191,69 @@ def test_hexa_is_the_only_table_with_a_row_without_a_doi(hexa):
     assert rest["source_pmid"].astype(str).str.fullmatch(r"\d{7,8}").all()
 
 
-def test_hexa_the_four_abstract_only_rows_are_the_expected_ones(hexa):
+def test_hexa_the_two_abstract_only_rows_are_the_expected_ones(hexa):
     assert set(hexa.loc[hexa["reading_level"] == "abstract", "place_id"]) == {
-        "madison-wisconsin", "new-england-franco-american",
         "us-multisite-ashkenazi", "montreal-ashkenazi-students",
     }
+
+
+def test_hexa_assay_classes_and_the_parity_subset(hexa):
+    """Golden test 3 scores against the DNA-confirmed rows; the rest are labelled, not pooled."""
+    assert hexa["assay"].value_counts().to_dict() == {
+        "enzyme_defined": 4, "dna_confirmed": 2, "unknown": 1,
+    }
+    assert set(hexa.loc[hexa["assay"] == "dna_confirmed", "place_id"]) == {
+        "new-york-ashkenazi-jewish", "new-york-all-screenees",
+    }
+    parity = hexa_screening.parity_rows()
+    assert len(parity) == 2
+    assert set(parity["place_id"]) == {"new-york-ashkenazi-jewish", "new-york-all-screenees"}
+    assert hexa_screening.PARITY_ASSAY == "dna_confirmed"
+
+
+def test_hexa_part_of_marks_the_subset_row(hexa):
+    by = hexa.set_index("place_id")
+    assert by.loc["new-york-ashkenazi-jewish", "part_of"] == "new-york-all-screenees"
+    assert pd.isna(by.loc["new-york-all-screenees", "part_of"])
+
+
+def test_smn1_part_of_marks_the_six_group_rows(smn1):
+    by = smn1.set_index("place_id")
+    for g in ("us-caucasian", "us-ashkenazi-jewish", "us-asian", "us-hispanic",
+              "us-asian-indian", "us-african-american"):
+        assert by.loc[g, "part_of"] == "us-pan-ethnic"
+    assert pd.isna(by.loc["us-pan-ethnic", "part_of"])
+
+
+def test_the_sugarman_note_calls_the_36_false_positives_outside_the_count(smn1):
+    """The 36 are false positives outside the 1,162 (PPV 1,162/(1,162+36)=97%), not part of it."""
+    sg = smn1[smn1["source_pmid"].astype(str) == "21811307"].set_index("place_id")
+    for pid in ("us-pan-ethnic", "us-caucasian", "us-ashkenazi-jewish", "us-hispanic"):
+        n = sg.loc[pid, "note"]
+        assert "false positives outside the 1,162" in n
+        assert "1-copy count includes 36" not in n
+    for pid in ("us-asian", "us-asian-indian", "us-african-american"):
+        assert "36" not in sg.loc[pid, "note"]
+
+
+def test_new_england_quotes_the_full_text_count(hexa):
+    row = hexa.set_index("place_id").loc["new-england-franco-american"]
+    assert row["reading_level"] == "full_text"
+    assert "reduced to 38" in row["note"]
+    assert row["carriers"] == 38
+
+
+def test_zero_carrier_rows_are_allowed_by_the_loader():
+    """A zero out of n is a real measurement; the loader must not refuse it."""
+    frame = hexa_screening.truth_rows().copy()
+    i = frame.index[frame["place_id"] == "madison-wisconsin"][0]
+    frame.loc[i, "carriers"] = 0
+    frame.loc[i, "carrier_frequency"] = 0.0
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "truth.csv"
+        frame.to_csv(path, index=False)
+        out = hexa_screening.read_truth_rows(path)
+    assert out.loc[i, "carriers"] == 0
 
 
 def test_hexa_the_remaining_core_numbers(hexa):

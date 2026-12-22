@@ -26,8 +26,22 @@ row (2,198): do not pool. The Australia row covers Sydney and Melbourne together
 **One row has no DOI.** The Montreal 1996 programme (14,844 students, 521 carriers) has a PMID and a
 PMC id (PMC1914789) but the publisher assigned no DOI; `source_doi` is blank for that row only.
 
-**Reading level.** 3 rows were read in full text (Australia; both New York rows) and 4 from the abstract
-(Madison, New England, US multi-site, Montreal).
+**Assay classes: two DNA-confirmed, four enzyme-defined, one unknown.** `assay` says how a carrier
+was defined. `dna_confirmed` (2 rows: both New York) is the HEXA genotype; `enzyme_defined` (4 rows:
+Madison, New England, US multi-site, Montreal) is serum or platelet hexosaminidase A activity,
+which also flags pseudodeficiency alleles; `unknown` (1 row: Australia) is not stated by the paper.
+
+**Golden test 3 scores against the DNA-confirmed rows** (`parity_rows()`; 2 rows). Only a DNA-based
+carrier count measures the same thing as a variant-based estimate; the enzyme-defined rows are kept
+and labelled, not pooled with it.
+
+**`part_of` names the broader row a row is contained in** (the New York 100% Ashkenazi Jewish row is
+`part_of` the all-screenees row), so a scorer can exclude overlapping rows without reading a note.
+
+**Reading level.** 5 rows were read in full text (Australia; both New York rows; Madison; New
+England) and 2 from the abstract (US multi-site, Montreal). Revised 2026-12-21 after review: the
+assay column, the `part_of` columns, and the corrected notes on the Sugarman 36 false positives and
+the New England 38 carriers.
 
 Rows enter the literature-evidence contract as `automated_proposal` / `pending`; `verified_by` is
 somebody other than the extractor and is not recorded here.
@@ -50,6 +64,8 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
     "place",
     "iso3",
     "design_class",
+    "assay",
+    "part_of",
     "design_detail",
     "n_tested",
     "carriers",
@@ -78,6 +94,15 @@ DESIGN_CLASSES: frozenset[str] = frozenset(
 READING_LEVELS: frozenset[str] = frozenset({"full_text", "abstract"})
 FREQUENCY_SOURCES: frozenset[str] = frozenset({"published", "computed"})
 
+#: How the carrier was defined. `dna_confirmed` = HEXA genotype; `enzyme_defined` = serum or
+#: platelet hexosaminidase A activity (which also flags pseudodeficiency alleles); `unknown` = the
+#: paper does not say.
+ASSAYS: frozenset[str] = frozenset({"dna_confirmed", "enzyme_defined", "unknown"})
+
+#: The class golden test 3 scores against: only a DNA-based carrier count measures the same thing
+#: as a variant-based estimate. The enzyme-defined rows are kept and labelled, not pooled with it.
+PARITY_ASSAY = "dna_confirmed"
+
 
 def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
     """Load and validate the truth table at `path`."""
@@ -99,16 +124,19 @@ def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
     unknown_sources = sorted(set(frame["frequency_source"]) - FREQUENCY_SOURCES)
     if unknown_sources:
         raise ValueError(f"unknown frequency_source values: {', '.join(unknown_sources)}")
+    unknown_assays = sorted(set(frame["assay"]) - ASSAYS)
+    if unknown_assays:
+        raise ValueError(f"unknown assay values: {', '.join(unknown_assays)}")
 
     if frame["place_id"].duplicated().any():
         duplicated = sorted(frame.loc[frame["place_id"].duplicated(), "place_id"])
         raise ValueError(f"duplicate place_id values: {', '.join(duplicated)}")
     if (frame["carriers"] > frame["n_tested"]).any():
         raise ValueError("carriers exceeds n_tested in at least one row")
-    if (frame["carriers"] <= 0).any() or (frame["n_tested"] <= 0).any():
+    if (frame["carriers"] < 0).any() or (frame["n_tested"] <= 0).any():
         raise ValueError("counts out of range")
-    if not ((frame["carrier_frequency"] > 0) & (frame["carrier_frequency"] < 1)).all():
-        raise ValueError("carrier_frequency must be a proportion in (0, 1)")
+    if not ((frame["carrier_frequency"] >= 0) & (frame["carrier_frequency"] < 1)).all():
+        raise ValueError("carrier_frequency must be a proportion in [0, 1)")
 
     expected = frame["carriers"] / frame["n_tested"]
     if (frame["carrier_frequency"] - expected).abs().max() > 1e-5:
@@ -128,3 +156,13 @@ def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
 def truth_rows() -> pd.DataFrame:
     """One row per screened population: counts, observed frequency, design, citation."""
     return read_truth_rows(DATA_PATH)
+
+
+def parity_rows(frame: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The rows golden test 3 scores against: the DNA-confirmed carrier counts (2 New York rows).
+
+    The four enzyme_defined rows and the one unknown-assay row stay in the table, labelled, but
+    they are a different measurement and must not be pooled with this subset.
+    """
+    frame = truth_rows() if frame is None else frame
+    return frame.loc[frame["assay"] == PARITY_ASSAY].reset_index(drop=True)

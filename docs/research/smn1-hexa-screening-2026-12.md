@@ -11,17 +11,19 @@ screening programmes, 7 HEXA rows from 6 — with design, counts, frequency, cit
 change. **Assumptions and consumers:** rows enter the literature-evidence contract as
 `automated_proposal` / `pending`; `verified_by` is independent of the extractor.
 
+**Revised 2026-12-21 after the 2026-12-19 review** (bschilder, CHANGES_REQUESTED). Changes are listed
+under "What the review changed".
+
 ## Source and reading record
 
 Europe PMC and PubMed were searched for carrier-screening programmes that report a denominator and a
-carrier count: `TITLE:"spinal muscular atrophy" AND TITLE:carrier`, `TITLE:"Tay-Sachs" AND TITLE:carrier`,
-and their abstract-level counterparts. Every row was checked against the paper, either its readable
-full text or its abstract; `reading_level` says which per row.
+carrier count. Every row was checked against the paper, either its readable full text or its abstract;
+`reading_level` says which per row.
 
 | target | rows | sources | full text | abstract |
 |---|---:|---:|---:|---:|
 | SMN1 | 20 | 14 | 15 | 5 |
-| HEXA | 7 | 6 | 3 | 4 |
+| HEXA | 7 | 6 | 5 | 2 |
 
 ## SMN1: what the rows carry, and the one distinction that changes scoring
 
@@ -39,42 +41,89 @@ the two columns that turn it into the true carrier frequency; they are filled fo
 rows (the only source that prints them) and blank elsewhere. Do not compare a model's carrier-frequency
 estimate to the observed 1.70% without the detection correction, and do not read 1/54 as the count.
 
+**The 36 are false positives outside the 1,162.** Sugarman's 1-copy counts do not include them: the
+paper gives PPV = 1,162/(1,162+36) = 97%. They came from Hispanic (20), Ashkenazi Jewish/Caucasian (9)
+and not-provided (7) samples only. The note says so on the four applicable rows; the Asian, Asian
+Indian and African American rows must not mention them.
+
 **The Sugarman rows overlap.** The pan-ethnic total includes the six ethnic groups plus 2,798
 mixed/other and 17,235 “not provided”. Six groups sum to 48,438; the pan-ethnic row alone is 68,471.
-Do not pool.
+`part_of` is `us-pan-ethnic` for the six group rows, so a scorer can exclude them without reading a
+note.
 
 **Thirteen programmes outside Sugarman**, all in defined regions: Taiwan 107,611; Gansu (Lanzhou)
 39,647; Dongguan 35,145; Shenzhen 22,913; Chongqing 17,926; Ningde (Fujian) 6,035; Victoria (Australia)
-11,988; Bangkok 181; Nanjing 13,069; Shanghai 4,719; Liuzhou 4931; Riyadh 4,198; Seoul 1,581.
+11,988; Bangkok 181; Nanjing 13,069; Shanghai 4,719; Liuzhou 4931; Saudi Arabia 4,198; Seoul 1,581.
 
-**Two rows are convenience samples, not screening programmes:** Riyadh (university and military-college
-volunteers, aged 18-25) and Seoul (anonymous donated cord-blood samples). They carry
-`design_class = convenience` so a scorer can filter them out.
+**Two rows are convenience samples, not screening programmes:** Saudi Arabia (university and
+military-college volunteers, aged 18-25) and Seoul (anonymous donated cord-blood samples). They carry
+`design_class = convenience` so a scorer can filter them out. The Saudi paper says only “university and
+military college students” in Saudi Arabia — the earlier “Riyadh” place came from the authors'
+affiliation and is corrected.
 
 **Three source inconsistencies are recorded in the row notes, not smoothed over:**
 - Gansu 2024: its yearly pre-pregnancy counts sum to 7,224, not the printed 7,231; its printed CI
-  (0.86–2.8%) is implausibly wide and is not used.
+  (0.86–2.8%) is implausibly wide and is not used. Its tables run to April 2023 while the methods say
+  31 March 2023.
 - Ningde 2025: its own Table 5 “this study” row prints 6,032 / 99 / 1.67, while the primary tables and
-  text say 6,035 / 100 / 1.66. The primary numbers are used.
+  text say 6,035 / 100 / 1.66. The primary numbers are used. Dates: abstract says Feb 2022, methods and
+  Table 1 say Jan 2022.
 - Archibald 2018: the abstract says 12,000 individuals screened; its Table 2 sums to 11,988 tested for
   SMA (1 copy 241, 2 copies 10,907, 3 copies 833, 4 copies 7). `n_tested` is 11,988. The table prints
-  2.00% for the 1-copy row while the text prints 2.01%.
+  2.00% for the 1-copy row while the text prints 2.01%. Read from the author's accepted manuscript PDF
+  (Table 2).
 
 ## HEXA: what the rows carry
 
 A Tay-Sachs carrier has a HEXA allele that abolishes hexosaminidase A activity. Screening defines it by
 enzyme activity, DNA, or both, and the count depends on that definition: enzyme testing also flags
-**pseudodeficiency alleles** (p.R247W, p.R249W, p.N196S).
+**pseudodeficiency alleles** (p.R247W, p.R249W).
+
+**`assay` says how the carrier was defined:**
+
+| assay | rows | programmes |
+|---|---:|---|
+| `dna_confirmed` | 2 | New York 100% AJ; New York all screenees |
+| `enzyme_defined` | 4 | Madison; New England; US multi-site; Montreal |
+| `unknown` | 1 | Australia (the paper does not say) |
+
+**Golden test 3 scores against the DNA-confirmed rows** — `parity_rows()` returns the two New York
+rows. Only a DNA-based carrier count measures the same thing as a variant-based estimate; the
+enzyme-defined rows are kept and labelled, not pooled with it.
 
 - **New York 2010** excludes p.R247W and p.R249W from its combined frequency: 37/1,015 (100% Ashkenazi
-  Jewish) and 69/2,198 (all screenees) — the two rows are a subset pair and must not be pooled.
-- **New England 2007** counts 38 carriers after c.587A>G p.N196S is treated as benign (43
-  enzyme-defined; maximal deleterious frequency 1 in 73 vs raw 1 in 65).
-- **Australia 2012** is the largest single programme: 7,756 Sydney and Melbourne high-school students,
-  253 carriers, 1 in 31 (3.26%; 95% CI 2.89–3.68).
-- **Madison 2000** (1,599; 65) and **US multi-site 2009** (1,036; 35, platelet assay) are abstract-level.
-- **Montreal 1996** (14,844; 521; 1 in 28) has no publisher DOI — `source_doi` is blank for that row
-  only; the PMID is 8808593 and the PMC id is PMC1914789.
+  Jewish) and 69/2,198 (all screenees) — a subset pair; `part_of` marks the smaller as inside the
+  larger.
+- **New England 2007**: full text: 43 enzyme-defined carriers = 1:65; “If c.587A>G p.N196S is included
+  as a benign sequence variant, the number of enzyme-defined carriers is reduced to 38”, giving the
+  maximal deleterious frequency 1:73. Recorded: 38 carriers / 2,783.
+- **Australia 2012** is the largest single programme: 7,756 Sydney (1995–2011) and Melbourne
+  (1998–2011) high-school students, 253 carriers, 1 in 31 (3.26%; 95% CI 2.89–3.68). Assay unknown.
+- **Madison 2000**: full text, Results: “The MCTSSP tested 1599 individuals between 1978 and 1999, and
+  detected 65 TSD carriers (Table 1).”
+- **US multi-site 2009** (1,036; 35, platelet assay; enzyme-defined) is abstract-level.
+- **Montreal 1996** (14,844; 521; 1 in 28; enzyme-defined; no publisher DOI) — PMID 8808593, PMC1914789.
+
+## What the review changed
+
+Must fix, all applied:
+
+1. **HEXA assay added.** Four rows were enzyme-defined carriers. `assay` now labels all seven:
+   dna_confirmed 2, enzyme_defined 4, unknown 1, and the note and module say golden test 3 scores
+   against the DNA-confirmed rows (`parity_rows()`).
+2. **New England's 38 is printed in the full text** — quoted above; `reading_level` full_text. The PR
+   text had wrongly called p.N196S a pseudodeficiency allele; the note now says the paper calls it a
+   benign variant. (The pseudodeficiency alleles are p.R247W and p.R249W.)
+3. **Sugarman note corrected**: the 36 are false positives outside the 1,162 (PPV 1,162/(1,162+36) =
+   97%), from Hispanic (20), AJ/Caucasian (9) and not-provided (7) samples; sentence removed from the
+   three rows it does not apply to.
+4. **Madison's numbers are from the full text** (quote above): reading_level full_text and the quote in
+   the note.
+
+Should fix: Victoria is full_text from the author's accepted manuscript PDF; Saudi place fixed; `part_of`
+column added to both tables; loaders allow a zero-carrier row.
+
+Minor: Ningde dates, Australia spans, Gansu dates, Lew assay = unknown.
 
 ## What is not in these tables
 
@@ -91,9 +140,10 @@ enzyme activity, DNA, or both, and the count depends on that definition: enzyme 
 
 ## Reproduce
 
-`python -m pytest tests/test_smn1_hexa_screening_reference.py -q` — 18 tests: row counts, closed
+`python -m pytest tests/test_smn1_hexa_screening_reference.py -q` — 24 tests: row counts, closed
 vocabularies, arithmetic, confidence intervals, the Sugarman adjusted-vs-observed distinction, the
-subset pair, the missing DOI, and two refusal cases.
+assay classes and parity subset, `part_of`, the corrected notes, the missing DOI, zero-carrier
+tolerance and two refusal cases.
 
-Built from `pilot/genomeos/build_smn1_hexa_truth_pr.py` in the ledger repo; the row-level quotes and
-the search record are there.
+Built from `pilot/genomeos/build_smn1_hexa_truth_pr.py` and revised by
+`revise_smn1_hexa_truth_pr.py` in the ledger repo; the row-level quotes and search record are there.
