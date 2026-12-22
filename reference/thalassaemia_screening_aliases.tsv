@@ -1,0 +1,110 @@
+population_id	source	label
+literature-china-chaozhou-guangdong-province	literature	Chaozhou, Guangdong Province
+literature-china-dongguan-guangdong-province	literature	Dongguan, Guangdong Province
+literature-china-foshan-guangdong-province	literature	Foshan, Guangdong Province
+literature-china-guangzhou-guangdong-province	literature	Guangzhou, Guangdong Province
+literature-china-heyuan-guangdong-province	literature	Heyuan, Guangdong Province
+literature-china-huizhou-guangdong-province	literature	Huizhou, Guangdong Province
+literature-china-jiangmen-guangdong-province	literature	Jiangmen, Guangdong Province
+literature-china-jieyang-guangdong-province	literature	Jieyang, Guangdong Province
+literature-china-maoming-guangdong-province	literature	Maoming, Guangdong Province
+literature-china-meizhou-guangdong-province	literature	Meizhou, Guangdong Province
+literature-china-qingyuan-guangdong-province	literature	Qingyuan, Guangdong Province
+literature-china-shantou-guangdong-province	literature	Shantou, Guangdong Province
+literature-china-shanwei-guangdong-province	literature	Shanwei, Guangdong Province
+literature-china-shaoguan-guangdong-province	literature	Shaoguan, Guangdong Province
+literature-china-shenzhen-guangdong-province	literature	Shenzhen, Guangdong Province
+literature-china-yangjiang-guangdong-province	literature	Yangjiang, Guangdong Province
+literature-china-yunfu-guangdong-province	literature	Yunfu, Guangdong Province
+literature-china-zhanjiang-guangdong-province	literature	Zhanjiang, Guangdong Province
+literature-china-zhaoqing-guangdong-province	literature	Zhaoqing, Guangdong Province
+literature-china-zhongshan-guangdong-province	literature	Zhongshan, Guangdong Province
+literature-china-zhuhai-guangdong-province	literature	Zhuhai, Guangdong Province
+literature-cyprus-cyprus-island-wide-national-guard-recruits-of-gr	literature	Cyprus, island-wide (National Guard recruits of Greek origin)
+literature-cyprus-cyprus-military-hospital-and-random-adults	literature	Cyprus (military hospital and random adults)
+literature-cyprus-limassol	literature	Limassol
+literature-cyprus-north-cyprus-turkish-cypriot-community	literature	North Cyprus (Turkish Cypriot community)
+literature-greece-karditsa-south-western-thessaly	literature	Karditsa, south-western Thessaly
+literature-greece-western-thrace-greece	literature	Western Thrace, Greece
+literature-india-bangalore	literature	Bangalore
+literature-india-chandnimal-village-sundargarh-district-orissa	literature	Chandnimal village, Sundargarh district, Orissa
+literature-india-delhi	literature	Delhi
+literature-india-delhi-artisan	literature	Delhi, Artisan
+literature-india-delhi-baniya	literature	Delhi, Baniya
+literature-india-delhi-bhandari	literature	Delhi, Bhandari
+literature-india-delhi-bhatia	literature	Delhi, Bhatia
+literature-india-delhi-bhayya	literature	Delhi, Bhayya
+literature-india-delhi-bohri	literature	Delhi, Bohri
+literature-india-delhi-brahmin	literature	Delhi, Brahmin
+literature-india-delhi-central-zone	literature	Delhi, Central zone
+literature-india-delhi-family-origin-bihar	literature	Delhi, family origin Bihar
+literature-india-delhi-family-origin-delhi	literature	Delhi, family origin Delhi
+literature-india-delhi-family-origin-haryan	literature	Delhi, family origin Haryana
+literature-india-delhi-family-origin-himachal-pradesh	literature	Delhi, family origin Himachal Pradesh
+literature-india-delhi-family-origin-karnatak	literature	Delhi, family origin Karnatak
+literature-india-delhi-family-origin-kashmir	literature	Delhi, family origin Kashmir
+literature-india-delhi-family-origin-maharashtr	literature	Delhi, family origin Maharashtra
+literature-india-delhi-family-origin-others	literature	Delhi, family origin Others
+literature-india-delhi-family-origin-punjab	literature	Delhi, family origin Punjab
+literature-india-delhi-family-origin-rajasthan	literature	Delhi, family origin Rajasthan
+literature-india-delhi-family-origin-sindh	literature	Delhi, family origin Sindh
+literature-india-delhi-family-origin-tamil-nadu	literature	Delhi, family origin Tamil Nadu
+literature-india-delhi-family-origin-uttar-pradesh	literature	Delhi, family origin Uttar Pradesh
+literature-india-delhi-jain	literature	Delhi, Jain
+literature-india-delhi-jath	literature	Delhi, Jath
+literature-india-delhi-kayastha	literature	Delhi, Kayastha
+literature-india-delhi-khatri	literature	Delhi, Khatri
+literature-india-delhi-kunbi	literature	Delhi, Kunbi
+literature-india-delhi-lohana	literature	Delhi, Lohana
+literature-india-delhi-north-zone	literature	Delhi, North zone
+literature-india-delhi-others-not-known	literature	Delhi, Others/ Not known
+literature-india-delhi-parsee	literature	Delhi, Parsee
+literature-india-delhi-protestant	literature	Delhi, Protestant
+literature-india-delhi-roman-catholic	literature	Delhi, Roman Catholic
+literature-india-delhi-scheduled-caste	literature	Delhi, Scheduled Caste
+literature-india-delhi-shiya	literature	Delhi, Shiya
+literature-india-delhi-sikh	literature	Delhi, Sikh
+literature-india-delhi-south-zone	literature	Delhi, South zone
+literature-india-delhi-sunni	literature	Delhi, Sunni
+literature-india-delhi-west-zone	literature	Delhi, West zone
+literature-india-dibrugarh	literature	Dibrugarh
+literature-india-kolkata	literature	Kolkata
+literature-india-ludhiana	literature	Ludhiana
+literature-india-mumbai	literature	Mumbai
+literature-india-mumbai-artisan	literature	Mumbai, Artisan
+literature-india-mumbai-baniya	literature	Mumbai, Baniya
+literature-india-mumbai-bhandari	literature	Mumbai, Bhandari
+literature-india-mumbai-bhatia	literature	Mumbai, Bhatia
+literature-india-mumbai-bhayya	literature	Mumbai, Bhayya
+literature-india-mumbai-bohri	literature	Mumbai, Bohri
+literature-india-mumbai-brahmin	literature	Mumbai, Brahmin
+literature-india-mumbai-buddhist	literature	Mumbai, Buddhist
+literature-india-mumbai-irani	literature	Mumbai, Irani
+literature-india-mumbai-jain	literature	Mumbai, Jain
+literature-india-mumbai-jath	literature	Mumbai, Jath
+literature-india-mumbai-kayastha	literature	Mumbai, Kayastha
+literature-india-mumbai-khatri	literature	Mumbai, Khatri
+literature-india-mumbai-kunbi	literature	Mumbai, Kunbi
+literature-india-mumbai-lohana	literature	Mumbai, Lohana
+literature-india-mumbai-maratha	literature	Mumbai, Maratha
+literature-india-mumbai-others-not-known	literature	Mumbai, Others/ Not known
+literature-india-mumbai-parsee	literature	Mumbai, Parsee
+literature-india-mumbai-protestant	literature	Mumbai, Protestant
+literature-india-mumbai-roman-catholic	literature	Mumbai, Roman Catholic
+literature-india-mumbai-scheduled-caste	literature	Mumbai, Scheduled Caste
+literature-india-mumbai-shiya	literature	Mumbai, Shiya
+literature-india-mumbai-sikh	literature	Mumbai, Sikh
+literature-india-mumbai-sunni	literature	Mumbai, Sunni
+literature-india-sundargarh-district-orissa-all-kharia	literature	Sundargarh district, Orissa (All Kharia)
+literature-india-sundargarh-district-orissa-dudh-kharia	literature	Sundargarh district, Orissa (Dudh Kharia)
+literature-india-vadodara	literature	Vadodara
+literature-iraq-akre-district-dohuk-governorate	literature	Akre district, Dohuk governorate
+literature-iraq-baghdad-sheikh-omar-maternity-care-centre-centra	literature	Baghdad (Sheikh Omar Maternity Care Centre, central Baghdad)
+literature-iraq-bardarash-district-dohuk-governorate	literature	Bardarash district, Dohuk governorate
+literature-iraq-central-dohuk-district-dohuk-governorate	literature	Central Dohuk district, Dohuk governorate
+literature-iraq-imadia-district-dohuk-governorate	literature	Imadia district, Dohuk governorate
+literature-iraq-sumel-district-dohuk-governorate	literature	Sumel district, Dohuk governorate
+literature-iraq-zakho-district-dohuk-governorate	literature	Zakho district, Dohuk governorate
+literature-italy-nuoro-province-central-sardinia	literature	Nuoro province, central Sardinia
+literature-italy-sassari-province-northern-sardinia	literature	Sassari province, northern Sardinia
+literature-oman-oman	literature	Oman
