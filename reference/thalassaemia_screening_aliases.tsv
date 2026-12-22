@@ -24,13 +24,11 @@ literature-cyprus-cyprus-island-wide-national-guard-recruits-of-gr	literature	Cy
 literature-cyprus-cyprus-military-hospital-and-random-adults	literature	Cyprus (military hospital and random adults)
 literature-cyprus-limassol	literature	Limassol
 literature-cyprus-north-cyprus-turkish-cypriot-community	literature	North Cyprus (Turkish Cypriot community)
-literature-greece-greece-nationwide-recruit-sample	literature	Greece (nationwide recruit sample)
 literature-greece-karditsa-south-western-thessaly	literature	Karditsa, south-western Thessaly
 literature-greece-western-thrace-greece	literature	Western Thrace, Greece
 literature-india-bangalore	literature	Bangalore
 literature-india-chandnimal-village-sundargarh-district-orissa	literature	Chandnimal village, Sundargarh district, Orissa
 literature-india-delhi	literature	Delhi
-literature-india-delhi-11-schools	literature	Delhi, 11 schools
 literature-india-delhi-artisan	literature	Delhi, Artisan
 literature-india-delhi-baniya	literature	Delhi, Baniya
 literature-india-delhi-bhandari	literature	Delhi, Bhandari
@@ -41,11 +39,11 @@ literature-india-delhi-brahmin	literature	Delhi, Brahmin
 literature-india-delhi-central-zone	literature	Delhi, Central zone
 literature-india-delhi-family-origin-bihar	literature	Delhi, family origin Bihar
 literature-india-delhi-family-origin-delhi	literature	Delhi, family origin Delhi
-literature-india-delhi-family-origin-haryan	literature	Delhi, family origin Haryan
+literature-india-delhi-family-origin-haryan	literature	Delhi, family origin Haryana
 literature-india-delhi-family-origin-himachal-pradesh	literature	Delhi, family origin Himachal Pradesh
 literature-india-delhi-family-origin-karnatak	literature	Delhi, family origin Karnatak
 literature-india-delhi-family-origin-kashmir	literature	Delhi, family origin Kashmir
-literature-india-delhi-family-origin-maharashtr	literature	Delhi, family origin Maharashtr
+literature-india-delhi-family-origin-maharashtr	literature	Delhi, family origin Maharashtra
 literature-india-delhi-family-origin-others	literature	Delhi, family origin Others
 literature-india-delhi-family-origin-punjab	literature	Delhi, family origin Punjab
 literature-india-delhi-family-origin-rajasthan	literature	Delhi, family origin Rajasthan
@@ -71,15 +69,14 @@ literature-india-delhi-sunni	literature	Delhi, Sunni
 literature-india-delhi-west-zone	literature	Delhi, West zone
 literature-india-dibrugarh	literature	Dibrugarh
 literature-india-kolkata	literature	Kolkata
-literature-india-latagaon-village-sundargarh-district-orissa	literature	Latagaon village, Sundargarh district, Orissa
 literature-india-ludhiana	literature	Ludhiana
 literature-india-mumbai	literature	Mumbai
-literature-india-mumbai-75-schools	literature	Mumbai, 75 schools
 literature-india-mumbai-artisan	literature	Mumbai, Artisan
 literature-india-mumbai-baniya	literature	Mumbai, Baniya
 literature-india-mumbai-bhandari	literature	Mumbai, Bhandari
 literature-india-mumbai-bhatia	literature	Mumbai, Bhatia
 literature-india-mumbai-bhayya	literature	Mumbai, Bhayya
+literature-india-mumbai-bohri	literature	Mumbai, Bohri
 literature-india-mumbai-brahmin	literature	Mumbai, Brahmin
 literature-india-mumbai-buddhist	literature	Mumbai, Buddhist
 literature-india-mumbai-irani	literature	Mumbai, Irani
@@ -98,7 +95,6 @@ literature-india-mumbai-scheduled-caste	literature	Mumbai, Scheduled Caste
 literature-india-mumbai-shiya	literature	Mumbai, Shiya
 literature-india-mumbai-sikh	literature	Mumbai, Sikh
 literature-india-mumbai-sunni	literature	Mumbai, Sunni
-literature-india-ranpur-village-sundargarh-district-orissa	literature	Ranpur village, Sundargarh district, Orissa
 literature-india-sundargarh-district-orissa-all-kharia	literature	Sundargarh district, Orissa (All Kharia)
 literature-india-sundargarh-district-orissa-dudh-kharia	literature	Sundargarh district, Orissa (Dudh Kharia)
 literature-india-vadodara	literature	Vadodara
@@ -111,5 +107,4 @@ literature-iraq-sumel-district-dohuk-governorate	literature	Sumel district, Dohu
 literature-iraq-zakho-district-dohuk-governorate	literature	Zakho district, Dohuk governorate
 literature-italy-nuoro-province-central-sardinia	literature	Nuoro province, central Sardinia
 literature-italy-sassari-province-northern-sardinia	literature	Sassari province, northern Sardinia
-literature-malaysia-malaysia	literature	Malaysia
 literature-oman-oman	literature	Oman

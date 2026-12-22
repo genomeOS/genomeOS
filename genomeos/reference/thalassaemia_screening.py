@@ -9,13 +9,14 @@
     haemoglobinopathies in six cities in India. J Community Genet 2013. doi:10.1007/s12687-012-0114-0
     Al-Allawi NA, Al-Dousky AA. Frequency of haemoglobinopathies at premarital health screening in
     Dohuk, Iraq. East Mediterr Health J 2010;16:381-5. doi:10.26719/2010.16.4.381
-    Balgir RS. Community genetics in India: village-wise distribution of hemoglobinopathies in the
-    Kharia tribe of Sundargarh district, Orissa. doi:10.1007/s12687-010-0016-y
-    ...and eleven further sources; the citation for every row is in the table.
+    Balgir RS. Genetic diversity of hemoglobinopathies, G6PD deficiency, and ABO and Rhesus blood
+    groups in two isolates of a primitive Kharia Tribe in Sundargarh District of Northwestern
+    Orissa, India. J Community Genet 2010;1:117-123. doi:10.1007/s12687-010-0016-y
+    ...and eight further sources; the citation for every row is in the table.
 
-123 rows, one per measurement of a thalassaemia carrier phenotype in one sampled population, taken
-from the screening literature already validated in the historical-surveys ledger. Committed because
-§8's third golden test needs a target citable at a fixed version, the same way
+116 rows from 13 sources, one per measurement of a thalassaemia carrier phenotype in one sampled
+population, taken from the screening literature already validated in the historical-surveys ledger.
+Committed because §8's third golden test needs a target citable at a fixed version, the same way
 `piel2013.py` fixes golden test 1's and `carrier_screening.py` (#498) fixes the CFTR part of this
 test.
 
@@ -24,33 +25,43 @@ test.
 class by a defined assay (HbA2 and HPLC), not a standing G6PD exception. β-thalassaemia enters
 golden test 3 as reference data, not as a #180 surface candidate.
 
-**Six assay classes, not one number.** The `assay` column is the phenotype class as the ledger
-records it from the source: `beta-thalassaemia trait` (90 rows), `thalassaemia carrier (alpha or
-beta combined)` (21), `delta-beta thalassaemia` (6), `thalassaemia trait` (3), `βδ -Thal/ HPFH`
-(2), `beta-thalassaemia carrier` (1). Only the β-thalassaemia trait wordings are the same
-measurement; a combined alpha-or-beta screen is not comparable to a β-thalassaemia trait rate,
-and delta-beta and HPFH are other classes. A scorer must pick a class rather than pool them.
+**Revised after the 2026-12-19 review (bschilder, CHANGES_REQUESTED).** Eight rows were refused and
+one restored: the two Sundargarh villages whose gazetteer match was in the wrong state, the
+pre-screened Malaysia denominator, the Greece count reconstructed from a printed rate, the two
+Mohanty rows whose printed rate does not recompute, and two duplicate Madan rows. Four Dohuk
+districts and Sassari province were re-geocoded to their boundary polygons; Oman to the country's
+Natural Earth bounding box; sampling years come from the papers, not the publication year
+(`sampling_year_lower` / `sampling_year_upper`). The Mumbai Bohri row (3/76) was added.
 
-**Every count is printed.** `count_basis` is `reported` throughout: the source prints a
-denominator, a count and a percentage that recomputes from them (within the ledger's rounding
-tolerance, `max(0.051, pct * 0.011)`). Nothing is derived, rounded back, or reconstructed. Of the
-142 rows in the promotable set, 19 were refused before this table: 12 had no coordinate, 4 were
-clinical series that cannot exclude disease ascertainment, and 3 had no readable sampling design.
+**Five assay classes, not one number.** The `assay` column is the phenotype class as the ledger
+records it from the source: `beta-thalassaemia trait` (85 rows), `thalassaemia carrier (alpha or
+beta combined)` (21), `delta-beta thalassaemia` (5), `thalassaemia trait` (3), `βδ -Thal/ HPFH`
+(2). Only the β-thalassaemia trait wordings are the same measurement; a combined alpha-or-beta
+screen is not comparable to a β-thalassaemia trait rate, and delta-beta and HPFH are other
+classes. A scorer must pick a class rather than pool them.
+
+**Counts: printed, or a sum of printed rows.** `count_basis` is `reported` for 111 rows: the source
+prints a denominator, a count and a percentage that recomputes from them (within the ledger's
+rounding tolerance, `max(0.051, pct * 0.011)`). Five rows are `summed`: the four Delhi zones and
+Karditsa, where the printed table carries only the component rows and the count is their sum. No
+count is reconstructed from a rate.
 
 **Geography joins the literature registry, not a gazetteer proposal.** `population_id` is a
-`literature-…` P0 id carried by `reference/thalassaemia_screening_populations.tsv`, the reviewed
-input to the `--literature-populations/--literature-aliases` route added in #516. The six places
-that matched only a parent administrative unit say so in `radius_rule`; three radii are floored at
-10 km. No ambiguous name was snapped: places that did not resolve to one point were refused.
+`literature-…` P0 id carried by `reference/thalassaemia_screening_populations.tsv` (109 populations),
+the reviewed input to the `--literature-populations/--literature-aliases` route added in #516.
+`radius_rule` says where each radius came from: the gazetteer bounding box (107 rows), four OSM
+district boundaries, one OSM province boundary, one Natural Earth country boundary, two parent
+administrative units and one 10 km floor. No ambiguous name was snapped: places that did not
+resolve to one point were refused.
 
 **Rows are proposals, not verified truth.** They enter the literature-evidence contract as
 `automated_proposal` / `pending`: `verified_by` is blank, and the independent reviewer is somebody
 other than the extractor. The per-row `note` keeps the caveat the source itself carries (for
 example a total that must not be added to its stratum, or a sample size stated two ways).
 
-**The date range is 1951-2019**, and the design mix is 90 population_random, 30 carrier_screening,
-3 healthy_reference. Both are recorded per row because they change what the parity test is: the
-screening programmes and the old village surveys are not the same ascertainment.
+**The sampling range is 1951-2012**, and the design mix is 94 population_random, 19
+carrier_screening, 3 healthy_reference. Both are recorded per row because they change what the
+parity test is: the screening programmes and the old village surveys are not the same ascertainment.
 """
 
 from __future__ import annotations
@@ -63,7 +74,7 @@ import pandas as pd
 CITATION = (
     "Madan 2010 doi:10.4103/0971-6866.64941; Guangdong 2014 doi:10.1186/1471-2458-14-905; "
     "Mohanty 2013 doi:10.1007/s12687-012-0114-0; Al-Allawi & Al-Dousky 2010 "
-    "doi:10.26719/2010.16.4.381; Balgir 2011 doi:10.1007/s12687-010-0016-y; ...16 sources in all"
+    "doi:10.26719/2010.16.4.381; Balgir 2010 doi:10.1007/s12687-010-0016-y; ...13 sources in all"
 )
 
 #: The entity key decided on #515.
@@ -91,8 +102,8 @@ REQUIRED_COLUMNS: tuple[str, ...] = (
     "carriers",
     "carrier_frequency",
     "count_basis",
-    "date_lower",
-    "date_upper",
+    "sampling_year_lower",
+    "sampling_year_upper",
     "source",
     "source_url",
     "source_pmid",
@@ -114,15 +125,14 @@ DESIGN_CLASSES: frozenset[str] = frozenset(
     }
 )
 
-#: `reported` means the source prints the count. Nothing in this table is derived.
-COUNT_BASIS: frozenset[str] = frozenset({"reported"})
+#: `reported` = the source prints the count; `summed` = the count is the sum of printed component rows.
+COUNT_BASIS: frozenset[str] = frozenset({"reported", "summed"})
 
 #: The phenotype classes as the ledger records them from the sources. Closed: a new wording is a
 #: new measurement class and should arrive with a decision, not as a silent typo.
 ASSAY_CLASSES: frozenset[str] = frozenset(
     {
         "beta-thalassaemia trait",
-        "beta-thalassaemia carrier",
         "thalassaemia trait",
         "thalassaemia carrier (alpha or beta combined)",
         "delta-beta thalassaemia",
@@ -156,7 +166,7 @@ def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
         raise ValueError(f"unknown assay values: {', '.join(unknown_assays)}")
     unknown_basis = sorted(set(frame["count_basis"]) - COUNT_BASIS)
     if unknown_basis:
-        raise ValueError(f"count_basis must be reported throughout: {', '.join(unknown_basis)}")
+        raise ValueError(f"unknown count_basis values: {', '.join(unknown_basis)}")
     unknown_levels = sorted(set(frame["reading_level"]) - READING_LEVELS)
     if unknown_levels:
         raise ValueError(f"unknown reading_level values: {', '.join(unknown_levels)}")
@@ -178,6 +188,19 @@ def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
         raise ValueError("carrier_frequency must be a proportion in [0, 1)")
     if not (frame["radius_km"] > 0).all():
         raise ValueError("every radius must be strictly positive")
+
+    # A loader-level coordinate check, so a blank or impossible point fails here and not only in a join.
+    for column in ("lat", "lon"):
+        numeric = pd.to_numeric(frame[column], errors="coerce")
+        if numeric.isna().any():
+            raise ValueError(f"{column} must be numeric and present on every row")
+        frame[column] = numeric
+    if not (frame["lat"].between(-90, 90)).all():
+        raise ValueError("latitude must be within [-90, 90]")
+    if not (frame["lon"].between(-180, 180)).all():
+        raise ValueError("longitude must be within [-180, 180]")
+    if not (frame["sampling_year_lower"] <= frame["sampling_year_upper"]).all():
+        raise ValueError("sampling_year_lower exceeds sampling_year_upper")
     return frame
 
 
@@ -189,7 +212,7 @@ def truth_rows() -> pd.DataFrame:
 
 @lru_cache(maxsize=1)
 def populations() -> pd.DataFrame:
-    """The 114 reviewed literature populations the truth rows join to (P0 ids)."""
+    """The 109 reviewed literature populations the truth rows join to (P0 ids)."""
     frame = pd.read_csv(POPULATIONS_PATH, sep="\t", keep_default_na=False)
     if frame["population_id"].duplicated().any():
         raise ValueError("duplicate population_id in the literature populations table")
