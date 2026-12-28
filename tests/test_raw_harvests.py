@@ -107,6 +107,7 @@ def test_the_legacy_afnd_table_is_not_a_harvest() -> None:
 def test_the_real_harvest_roster() -> None:
     assert {h.root: [name for name, _ in h.files] for h in rh.RAW_HARVESTS} == {
         "raw/afnd/2026-08": ["afnd_frequencies.tsv"],
+        "raw/afnd/2026-12": ["afnd_frequencies.tsv"],
         "raw/map/2026-08": ["map_g6pd_surveys.csv", "map_hbs_surveys.csv"],
         "raw/worldpop/2020": ["cok_ppp_2020_UNadj.tif", "ppp_2020_1km_Aggregated.tif"],
     }
@@ -134,12 +135,22 @@ INVENTORY_PATHS = {
 }
 
 
+#: Harvests fetched after the 2026-10-17 inventory was written, which it therefore cannot record. The
+#: set is named rather than skipped by a rule, so a harvest can never drop out of the check above by
+#: simply being absent from `INVENTORY_PATHS`.
+POST_INVENTORY = ("raw/afnd/2026-12/afnd_frequencies.tsv",)
+
+
 def test_the_real_pins_equal_the_released_inventory() -> None:
     """The bytes each surface was fit on: the publishing machine hashed them before the fits shipped."""
     inventory = json.loads((ROOT / "data/store/INVENTORY.json").read_text(encoding="utf-8"))
     recorded = {item["path"]: item["sha256"] for item in inventory["files"]}
     pinned = {rh.harvest_path(h, name): sha256 for h in rh.RAW_HARVESTS for name, sha256 in h.files}
-    assert {path: recorded[INVENTORY_PATHS[path]] for path in pinned} == pinned
+    covered = {path: sha256 for path, sha256 in pinned.items() if path not in POST_INVENTORY}
+    assert {path: recorded[INVENTORY_PATHS[path]] for path in covered} == covered
+    assert set(pinned) - set(covered) == set(POST_INVENTORY), (
+        "a harvest exempt from the inventory check must be named in POST_INVENTORY"
+    )
 
 
 def test_an_external_cache_carrying_a_non_commercial_field_is_refused() -> None:

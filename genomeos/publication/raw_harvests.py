@@ -159,6 +159,20 @@ RAW_HARVESTS: tuple[RawHarvest, ...] = (
             "python scripts/fetch_afnd_frequencies.py --out data/raw/afnd/2026-08/afnd_frequencies.tsv"
         ),
     ),
+    # The AFND harvest the JSON API served once the 2026 rebuild retired the pages the 2026-08 harvest
+    # was read from (#520). Not an artifact's input yet: no surface has been fit on it, and it is
+    # published so that whatever is fit on it next can cite bytes that are already public (§2.1).
+    RawHarvest(
+        source="afnd",
+        harvest_version="2026-12",
+        files=(("afnd_frequencies.tsv", "b8874707563af3c7a1831fa741c37cc778ae527a9fd98ee2ddca8bf9d202e927"),),
+        upstream_url="https://www.allelefrequencies.net/api/",
+        copied_from=None,
+        retrieved_at="2026-12-28",
+        fetch_command=(
+            "python scripts/fetch_afnd_frequencies.py --out data/raw/afnd/2026-12/afnd_frequencies.tsv"
+        ),
+    ),
     # The MAP WFS survey layers the map-2026-08 artifacts were fit on.
     RawHarvest(
         source="map",
