@@ -81,13 +81,12 @@ MAX_PAGE_SIZE = 500
 #: check on the written file; making it here means the bad value never reaches disk.
 MAX_FRACTION = 1.0
 
-#: AFND's `totalElements` over-reports by one for at least one locus: DPA1 claims 476 records and
-#: serves 475 however it is paged, at every page size tried, and per-region totals sum to one more
-#: than per-locus totals across the whole HLA corpus. So `totalElements` is a cross-check on
-#: completeness rather than the definition of it, and a shortfall this size is an upstream counting
-#: artifact rather than data we failed to collect. It is bounded deliberately: one record is the
-#: measured discrepancy, and anything larger is a harvest that lost rows and must stop (§12).
-TOLERATED_SHORTFALL = 1
+#: Records AFND counts but will not serve, which is why `totalElements` is a cross-check rather
+#: than the definition of completeness: DPA1 claims 476 and serves 475, DPB1 claims 5,848 and
+#: serves 5,845, and per-region totals sum to one more than per-locus totals. A walk therefore
+#: continues until the server returns an **empty** page rather than a short one, so "there is no
+#: more" is something the server said and not something this script assumed. Any remaining gap is
+#: reported per unit with both numbers and makes the run exit non-zero.
 
 
 @dataclass(frozen=True)
@@ -279,22 +278,19 @@ def iter_records(
 
         yield from content
         collected += len(content)
-        if collected >= total or len(content) < size:
+        if collected >= total:
             break
+        # Deliberately not `len(content) < size`: AFND counts records it will not serve, so a short
+        # page is not proof of the end. Asking once more and seeing an empty page is.
         page += 1
 
     shortfall = (total or 0) - collected
-    if shortfall > TOLERATED_SHORTFALL:
-        raise IncompleteHarvest(
-            f"{family} {filters} returned {collected} of {total} records, {shortfall} short. A "
-            f"prefix must not be written as though it were the whole set (§12)."
-        )
     if shortfall > 0:
-        print(
-            f"  note: {family} {filters} returned {collected} of {total} claimed, {shortfall} "
-            f"short. AFND over-counts by one for at least one locus and serves the same rows "
-            f"however they are paged, so this is its count rather than a lost row.",
-            file=sys.stderr,
+        raise IncompleteHarvest(
+            f"{family} {filters} served {collected} of the {total} it counts, {shortfall} short, "
+            f"and then returned an empty page. AFND counts records it will not serve, so this is "
+            f"most likely its arithmetic rather than a lost row -- but it is reported rather than "
+            f"assumed."
         )
 
 
@@ -376,6 +372,8 @@ def main() -> int:
 
     rows: list[tuple[str, ...]] = []
     failures: list[str] = []
+    shortfalls: list[str] = []
+    refusals: list[str] = []
     try:
         for name in args.families:
             family = family_for(name)
@@ -393,16 +391,31 @@ def main() -> int:
                     if total:
                         print(f"  {name}/{unit}: {total:,}", flush=True)
                     continue
+                found = 0
+                refused: list[str] = []
                 try:
-                    found = 0
                     for record in iter_records(fetch, name, filters, args.size):
-                        rows.append(record_row(record, name, unit, retrieved))
+                        # A record is refused on its own, not with its locus: one population with
+                        # its two frequency columns transposed must not cost the other 38,000 rows.
+                        try:
+                            rows.append(record_row(record, name, unit, retrieved))
+                        except ValueError as exc:
+                            refused.append(
+                                f"{record.get('population')!r} {record.get(family.allele_field)!r}:"
+                                f" {exc}"
+                            )
+                            continue
                         found += 1
-                    if found:
-                        print(f"  {name}/{unit}: {found:,} rows", flush=True)
-                except (PagingNotHonoured, IncompleteHarvest, ValueError) as exc:
+                except IncompleteHarvest as exc:
+                    shortfalls.append(f"{name}/{unit}: {exc}")
+                except (PagingNotHonoured, ValueError) as exc:
                     failures.append(f"{name}/{unit}: {exc}")
                     print(f"  FAIL {name}/{unit}: {exc}", file=sys.stderr)
+                if refused:
+                    refusals.extend(f"{name}/{unit} {note}" for note in refused)
+                if found or refused:
+                    print(f"  {name}/{unit}: {found:,} rows"
+                          f"{f', {len(refused)} refused' if refused else ''}", flush=True)
     finally:
         session.close()
 
@@ -417,13 +430,22 @@ def main() -> int:
                 stream.write("\t".join(str(c).replace("\t", " ") for c in row) + "\n")
         print(f"\nwrote {args.out}: {len(rows):,} rows")
 
+    if refusals:
+        print(f"\n{len(refusals)} record(s) refused, and left out of the file:", file=sys.stderr)
+        for note in refusals:
+            print(f"  - {note}", file=sys.stderr)
+    if shortfalls:
+        print(f"\n{len(shortfalls)} unit(s) served fewer records than AFND counts. The rows it "
+              f"did serve are in the file; the gap is AFND's count, reported rather than "
+              f"assumed:", file=sys.stderr)
+        for note in shortfalls:
+            print(f"  - {note}", file=sys.stderr)
     if failures:
-        print(f"\n{len(failures)} unit(s) failed; the file above is partial and must not be "
-              f"ingested as a corpus:", file=sys.stderr)
+        print(f"\n{len(failures)} unit(s) failed outright; the file is incomplete for them:",
+              file=sys.stderr)
         for note in failures:
             print(f"  - {note}", file=sys.stderr)
-        return 1
-    return 0
+    return 1 if (failures or shortfalls or refusals) else 0
 
 
 if __name__ == "__main__":

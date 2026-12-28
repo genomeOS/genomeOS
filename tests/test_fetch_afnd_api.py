@@ -77,9 +77,15 @@ def test_the_fraction_and_the_percentage_land_in_their_own_columns() -> None:
     assert row == ("hla", "A", "A*01", "Albania pop 2", "18.287", "0.0972", "432", "2026-12-28")
 
 
-def test_a_fraction_above_one_is_refused_as_a_unit_change() -> None:
-    """A `geneFrequency` over 1.0 means the release changed units; §12 makes that a hard error
-    rather than something to rescale."""
+def test_a_fraction_above_one_is_refused() -> None:
+    """Some records have the two columns transposed, and only the bound catches it.
+
+    Found in the 2026-12-28 harvest: every DRB1, DQA1 and DQB1 record for `Czech Republic pop 3`
+    carries the percentage in `geneFrequency` and the fraction in `phenoFrequency` -- 22.2 beside
+    0.119, where Hardy-Weinberg gives 1-(1-0.119)^2 = 22.4 per cent. Written as-is, those rows
+    enter as allele frequencies of 22. The row is refused rather than swapped back: correcting it
+    here would be inventing a value for an upstream error.
+    """
     with pytest.raises(ValueError, match="geneFrequency"):
         fa.record_row(record(geneFrequency=18.287), "hla", "A", "2026-12-28")
 
@@ -177,23 +183,29 @@ def test_a_harvest_shorter_than_the_claimed_total_is_an_error() -> None:
     """A prefix must not be written as if it were the set. The message names both numbers."""
 
     def fetch(path: str) -> dict:
-        return page([record("B*07:02")], total=57086, size=500)
+        number = int(path.split("currentPage=")[1].split("&")[0])
+        return page([record("B*07:02")] if number == 1 else [], total=57086, size=500)
 
     with pytest.raises(fa.IncompleteHarvest, match="57086"):
         list(fa.iter_records(fetch, "hla", {"locus": "B"}))
 
 
-def test_the_one_record_afnd_over_counts_is_tolerated_and_reported() -> None:
-    """DPA1 claims 476 records and serves 475 however it is paged, at every page size tried, so
-    `totalElements` over-reports by one. Failing the locus over AFND's own arithmetic would block
-    the harvest permanently; the bound stays at one record so a real loss still stops the run.
+def test_every_served_record_is_kept_even_when_the_count_does_not_match() -> None:
+    """AFND counts records it will not serve: DPA1 claims 476 and serves 475, DPB1 claims 5,848 and
+    serves 5,845. The rows it does serve are still the data, so they are yielded before the gap is
+    reported -- the caller keeps them and the run exits non-zero.
     """
     served = [record(f"DPA1*{n:02d}") for n in range(3)]
 
     def fetch(path: str) -> dict:
-        return page(served, total=len(served) + 1, size=500)
+        number = int(path.split("currentPage=")[1].split("&")[0])
+        return page(served if number == 1 else [], total=len(served) + 1, size=500)
 
-    assert len(list(fa.iter_records(fetch, "hla", {"locus": "DPA1"}))) == len(served)
+    collected = []
+    with pytest.raises(fa.IncompleteHarvest, match="1 short"):
+        for item in fa.iter_records(fetch, "hla", {"locus": "DPA1"}):
+            collected.append(item)
+    assert len(collected) == len(served), "the served rows must reach the caller"
 
 
 def test_a_page_size_over_the_server_cap_is_refused_before_the_request() -> None:
