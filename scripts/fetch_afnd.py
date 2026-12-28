@@ -10,223 +10,291 @@ project owner decided on 2026-08-26 to proceed on an assumed-open basis (#117). 
 is recorded here rather than in someone's memory so it can be revisited**, and it governs
 redistribution as much as collection — #66 still applies to anything derived from this data.
 
-**Two hops, both public.** An earlier investigation concluded this data was behind a login. It is
-not: the "Access Denied" string that conclusion rested on sits inside an HTML comment, an inert
-login template present on every page.
+**Two hops, both public, both JSON.** AFND's 2026 rebuild retired the `pop6001b.asp` /
+`pop6001c.asp` pages this script used to read; they now 404. The same two hops exist over the API:
 
-1. ``pop6001b.asp`` — one request, no query, lists every population as a
-   ``pop6001c.asp?pop_name=...`` link.
-2. ``pop6001c.asp?pop_name=<name>`` — the population page, which prints the coordinate and the
-   ascertainment fields.
+1. ``/api/populations/by-geographical-region`` — one request, no query, every population with its
+   numeric ``id``. There is no ``/api/populations`` collection (404), and this endpoint's count
+   agrees with ``/api/populations/summary``.
+2. ``/api/populations/population-details?populationId=<id>`` — the coordinate and the
+   ascertainment fields, under the names `FIELDS` maps.
 
-``pop_name`` is the accession rather than the numeric ``pop_id``, because it is the key AFND's own
-public navigation uses, it is the only one obtainable without paginating every locus, and it is
-the key the published frequency redistributions are already keyed on — so frequencies and
-coordinates join exactly, with no fuzzy name matching.
+**`pop_id` is preserved, never re-derived.** This is the point of the whole script. `pop_id` is the
+key published artifacts resolve their provenance through, and the API indexes populations by a
+numeric id this project has never stored. The established name-to-id mapping is therefore read back
+out of the existing table and kept verbatim; only a name that has never been published gets a new
+id, minted by `slug_for`. The rule reproduces 1,820 of the 1,821 published ids on its own, and the
+exception shows why reading beats re-deriving: `Mexico Veracruz, Xalapa` is published as
+`mexico-veracruz-xalapa-2` because `Mexico Veracruz Xalapa` claimed the bare slug first, and
+nothing in the name records that. A new name that collides takes the suffix itself, so an
+established id can never be renumbered by something arriving later.
 
-**Deliberately polite, and resumable.** One request at a time with a delay between them; every
-page cached to disk so a re-run costs nothing and an interrupted run resumes. This fetches ~1,800
-small pages from a public academic server, and there is no reason to do it quickly.
+A population that is in the published table but absent upstream raises rather than vanishing from
+the output (§12): it would otherwise remove, without a word, the coordinates that published
+artifacts resolve through.
 
-It does reuse **one connection** for all of them, which is politeness rather than haste: measured
-cold, a single page took 48 s and was dominated by TLS setup, while two pages over one connection
-took 5.8 s total. Opening 1,800 separate connections would cost the server far more than it costs
-us, and would take hours for no benefit.
+**Deliberately polite.** One request at a time with a delay between them, over a single reused
+connection — about 1,800 small requests to a public academic server, and no reason to hurry. The
+index costs one request; the details cost one each.
 
-**Author e-mail addresses are on these pages and are not collected.** They are personal data,
-irrelevant to a population registry, and there is no reason to hold them.
+**Author e-mail addresses are in these records and are not collected.** `population-details`
+returns an `authorEmail`. It is personal data, irrelevant to a population registry, and there is
+no reason to hold it — the same position this script took about the HTML pages.
 """
 
 from __future__ import annotations
 
 import argparse
-import html
+import csv
 import http.client
-import re
+import json
+import sys
 import time
-import urllib.parse
 from datetime import UTC, datetime
 from pathlib import Path
 
-BASE = "https://www.allelefrequencies.net"
-LIST_URL = f"{BASE}/pop6001b.asp"
-PAGE_URL = BASE + "/pop6001c.asp?pop_name={name}"
+BASE = "www.allelefrequencies.net"
 
-#: Identifies the fetcher to the server. A scraper that hides what it is gives an operator no way
-#: to contact anyone or to rate-limit it specifically, which is worse for them and for us.
+#: Every population with its numeric id, in one request.
+INDEX = "/api/populations/by-geographical-region"
+
+#: One population's coordinate and ascertainment fields.
+DETAIL = "/api/populations/population-details?populationId={population_id}"
+
+#: Identifies the fetcher to the server. A client that hides what it is gives an operator no way to
+#: contact anyone or to rate-limit it specifically, which is worse for them and for us.
 USER_AGENT = "genomeOS-registry/0.1 (+https://github.com/genomeOS/genomeOS; research use)"
 
-#: AFND's own field labels on a population page, mapped to the adapter's column names.
+#: AFND's API field names mapped to the adapter's column names. `authorEmail` is deliberately
+#: absent, and the article and author fields are irrelevant to a population registry.
 FIELDS = {
-    "Latitude": "latitude",
-    "Longitude": "longitude",
-    "Family": "family",
-    "Urban/Rural": "urban_rural",
-    "Source": "sample_source",
-    "Ethnic origin": "ethnic_origin",
-    "Geographic Region": "geographic_region",
-    "Sample Size": "sample_size",
-    "Test date": "test_date",
+    "latitude": "latitude",
+    "longitude": "longitude",
+    "family": "family",
+    "urbanRural": "urban_rural",
+    "source": "sample_source",
+    "ethnicity": "ethnic_origin",
+    "geographicalRegion": "geographic_region",
+    "sampleSize": "sample_size",
+    "sampleYear": "test_date",
 }
-COLUMNS = (
-    ["pop_id", "population"]
-    + list(FIELDS.values())
-    + ["source_url", "retrieved_at"]
-)
+
+COLUMNS = ("pop_id", "population", *FIELDS.values(), "source_url", "retrieved_at")
+
+
+class PopulationWithdrawn(Exception):
+    """A published population is absent upstream. §12: never silently drop a row."""
+
+
+class ConflictingDetail(Exception):
+    """`population-details` returned nothing, or entries that disagree about the population."""
+
+
+def slug_for(name: str) -> str:
+    """The `pop_id` shape, for a name that has never been published.
+
+    Non-ASCII letters are separators rather than being folded to ASCII, because that is what the
+    published ids did: `Brazil   Paraná Caucasian` is `brazil-paran-caucasian`, not
+    `brazil-parana-caucasian`. Reproducing the quirk is the point — a tidier rule would re-key 14
+    published populations.
+    """
+    out: list[str] = []
+    for char in name.strip().lower():
+        out.append(char if ("a" <= char <= "z" or "0" <= char <= "9") else "-")
+    return "-".join(part for part in "".join(out).split("-") if part)
+
+
+def established_ids(table: Path) -> dict[str, str]:
+    """The published name-to-`pop_id` mapping, or an empty mapping if there is no table yet."""
+    if not table.exists():
+        return {}
+    with table.open(encoding="utf-8") as stream:
+        return {
+            row["population"].strip(): row["pop_id"]
+            for row in csv.DictReader(stream, delimiter="\t")
+        }
+
+
+def assign_ids(
+    names: list[str],
+    established: dict[str, str],
+    *,
+    require_established: bool = False,
+) -> dict[str, str]:
+    """Map every upstream name to its `pop_id`, keeping published ids exactly as published."""
+    stripped = [name.strip() for name in names]
+    if require_established:
+        missing = sorted(set(established) - set(stripped))
+        if missing:
+            raise PopulationWithdrawn(
+                f"{len(missing)} published population(s) are absent upstream and would disappear "
+                f"from the table: {', '.join(missing[:5])}"
+                f"{', ...' if len(missing) > 5 else ''}. Published artifacts resolve their "
+                f"provenance through these ids, so this stops rather than dropping them (§12)."
+            )
+    assigned: dict[str, str] = {}
+    taken = set(established.values())
+    for name in stripped:
+        if name in established:
+            assigned[name] = established[name]
+    for name in stripped:
+        if name in assigned:
+            continue
+        base = slug_for(name)
+        candidate, suffix = base, 1
+        while candidate in taken:
+            suffix += 1
+            candidate = f"{base}-{suffix}"
+        assigned[name] = candidate
+        taken.add(candidate)
+    return assigned
+
+
+def single_entry(entries: list[dict[str, object]], *, population_id: int) -> dict[str, object]:
+    """The one entry describing this population, refusing anything ambiguous."""
+    if not entries:
+        raise ConflictingDetail(f"population {population_id} returned no detail entry")
+    first = entries[0]
+    for other in entries[1:]:
+        for field in FIELDS:
+            if str(other.get(field, "")) != str(first.get(field, "")):
+                raise ConflictingDetail(
+                    f"population {population_id} returned {len(entries)} entries that disagree on "
+                    f"{field}: {first.get(field)!r} and {other.get(field)!r}. Choosing one would "
+                    f"publish a value picked by arrival order."
+                )
+    return first
+
+
+def record_row(
+    entry: dict[str, object], *, pop_id: str, population_id: int, retrieved: str
+) -> tuple[str, ...]:
+    """One output row. Values are reported as AFND gives them, only stripped of surrounding space.
+
+    The degree sign is not rewritten: AFND's pages wrote U+00BA and the API writes U+00B0, the
+    registry adapter parses both, and a fetcher that edits a character it does not have to is a
+    fetcher that can be wrong about which character that was.
+    """
+    values = {column: str(entry.get(field, "") or "").strip() for field, column in FIELDS.items()}
+    return (
+        pop_id,
+        str(entry.get("population", "") or "").strip(),
+        *(values[column] for column in FIELDS.values()),
+        f"https://{BASE}{DETAIL.format(population_id=population_id)}",
+        retrieved,
+    )
+
+
+def write_table(out: Path, rows: list[tuple[str, ...]]) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+        writer.writerow(COLUMNS)
+        writer.writerows(rows)
 
 
 class Session:
-    """One HTTPS connection, reused. `http.client` keeps it alive across requests provided each
-    response body is read fully; it is reopened transparently if the server drops it."""
+    """One HTTPS connection, reused. Opening a fresh one per request would cost the server far more
+    than it costs us."""
 
-    def __init__(self, host: str, timeout: int) -> None:
-        self.host, self.timeout = host, timeout
-        self._connection: http.client.HTTPSConnection | None = None
+    def __init__(self, timeout: int) -> None:
+        self.timeout = timeout
+        self._conn: http.client.HTTPSConnection | None = None
 
-    def _connect(self) -> http.client.HTTPSConnection:
-        if self._connection is None:
-            self._connection = http.client.HTTPSConnection(self.host, timeout=self.timeout)
-        return self._connection
-
-    def close(self) -> None:
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
-
-    def get(self, path: str) -> str:
-        try:
-            connection = self._connect()
-            connection.request("GET", path, headers={"User-Agent": USER_AGENT,
-                                                     "Connection": "keep-alive"})
-            response = connection.getresponse()
-            body = response.read()
-            if response.status != 200:
-                raise RuntimeError(f"HTTP {response.status} for {path}")
-            return body.decode("utf-8", errors="replace")
-        except Exception:
-            self.close()  # a broken connection must not poison every later request
-            raise
-
-
-def _get(session: Session, url: str, cache: Path, *, timeout: int, delay: float,
-         attempts: int = 3) -> str:
-    """Fetch a URL, caching the body. A cached page costs nothing and is not re-requested.
-
-    Retried with backoff: the listing page is 1.3 MB from an academic server and times out often
-    enough that a single attempt makes the run flaky rather than the server unreliable.
-    """
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    if cache.exists():
-        return cache.read_text(encoding="utf-8")
-    last: Exception | None = None
-    for attempt in range(attempts):
-        try:
-            body = session.get(urllib.parse.urlsplit(url).path
-                               + ("?" + urllib.parse.urlsplit(url).query
-                                  if urllib.parse.urlsplit(url).query else ""))
-            cache.write_text(body, encoding="utf-8")
-            time.sleep(delay)
-            return body
-        except Exception as error:  # noqa: BLE001 - retried below, re-raised if it never succeeds
-            last = error
-            time.sleep(delay * (attempt + 2) * 2)
-    raise RuntimeError(f"{url}: failed after {attempts} attempts ({last})")
+    def get(self, path: str) -> object:
+        for attempt in range(3):
+            try:
+                if self._conn is None:
+                    self._conn = http.client.HTTPSConnection(BASE, timeout=self.timeout)
+                self._conn.request(
+                    "GET",
+                    path,
+                    headers={
+                        "User-Agent": USER_AGENT,
+                        "Accept": "application/json",
+                        "Connection": "keep-alive",
+                    },
+                )
+                response = self._conn.getresponse()
+                body = response.read()
+                if response.status != 200:
+                    raise ConflictingDetail(f"{path} returned HTTP {response.status}")
+                return json.loads(body)
+            except (http.client.HTTPException, OSError):
+                if self._conn is not None:
+                    self._conn.close()
+                self._conn = None
+                if attempt == 2:
+                    raise
+                time.sleep(2 * (attempt + 1))
+        raise AssertionError("unreachable")
 
 
-def population_names(body: str) -> list[str]:
-    """Every population name linked from the listing page, deduplicated and ordered."""
-    found = re.findall(r"pop6001c\.asp\?pop_name=([^\"'&>]{1,80})", body)
-    return sorted({html.unescape(name).strip() for name in found if name.strip()})
-
-
-def slugify(name: str) -> str:
-    """AFND's population name -> a registry accession.
-
-    `POPULATIONS_SCHEMA` requires `population_id` to match `^[a-z0-9]+(?:[._-][a-z0-9]+)*$`, so
-    the name cannot be the accession verbatim. The full name is not lost: it goes to the aliases
-    table, which is what that table is for.
-    """
-    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-    return re.sub(r"-+", "-", slug)
-
-
-def parse_population(body: str) -> dict[str, str]:
-    """AFND's labelled fields, as printed.
-
-    Coordinates are kept in the printed sexagesimal form: the adapter derives a coordinate
-    precision floor from how many places were printed, and converting to decimal here would throw
-    that away before it could be read.
-    """
-    record: dict[str, str] = {}
-    for label, value in re.findall(r"<b>([^<]{2,40}?):</b>\s*</td>\s*<td[^>]*>(.*?)</td>", body, re.S):
-        key = FIELDS.get(label.strip())
-        if key is None:
-            continue  # includes Author's e-mail, which is deliberately not collected
-        cleaned = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", value))).strip()
-        if cleaned and cleaned != "..":
-            record[key] = cleaned
-    return record
-
-
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--cache", type=Path, default=Path("data/raw/afnd_cache"))
-    ap.add_argument("--delay", type=float, default=0.5, help="seconds between live requests")
-    ap.add_argument("--timeout", type=int, default=120)
-    ap.add_argument("--limit", type=int, help="stop after N populations (for a trial run)")
-    args = ap.parse_args()
-
-    session = Session(urllib.parse.urlsplit(BASE).netloc, args.timeout)
-    listing = _get(session, LIST_URL, args.cache / "_listing.html",
-                   timeout=args.timeout, delay=args.delay)
-    names = population_names(listing)
-    if args.limit:
-        names = names[: args.limit]
-    print(f"{len(names)} populations listed")
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=Path("data/raw/afnd_populations.tsv"))
+    parser.add_argument("--delay", type=float, default=0.25, help="seconds between requests")
+    parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument(
+        "--allow-withdrawn",
+        action="store_true",
+        help="write the table even if a published population is absent upstream",
+    )
+    args = parser.parse_args()
 
     retrieved = datetime.now(UTC).date().isoformat()
-    rows, failures, seen = [], [], {}
-    for index, name in enumerate(names, 1):
-        quoted = urllib.parse.quote(name)
-        url = PAGE_URL.format(name=quoted)
-        cache_key = re.sub(r"[^A-Za-z0-9]+", "_", name)[:80]
+    session = Session(args.timeout)
+
+    index = session.get(INDEX)
+    if not isinstance(index, list):
+        raise ConflictingDetail(f"{INDEX} did not return a list")
+    numeric = {str(entry["population"]).strip(): int(entry["id"]) for entry in index}
+    print(f"index: {len(numeric):,} populations", flush=True)
+
+    established = established_ids(args.out)
+    print(f"published table: {len(established):,} populations", flush=True)
+    assigned = assign_ids(
+        list(numeric), established, require_established=not args.allow_withdrawn
+    )
+    minted = sorted(set(assigned) - set(established))
+    if minted:
+        print(f"new populations: {len(minted)}", flush=True)
+        for name in minted:
+            print(f"  + {assigned[name]}  {name!r}", flush=True)
+
+    rows: list[tuple[str, ...]] = []
+    failures: list[str] = []
+    for position, (name, population_id) in enumerate(sorted(numeric.items()), start=1):
+        time.sleep(args.delay)
         try:
-            body = _get(session, url, args.cache / f"{cache_key}.html",
-                        timeout=args.timeout, delay=args.delay)
-        except Exception as error:  # noqa: BLE001 - one bad page must not end a 1,800-page run
-            failures.append((name, f"{type(error).__name__}: {error}"))
+            entries = session.get(DETAIL.format(population_id=population_id))
+            if not isinstance(entries, list):
+                raise ConflictingDetail(f"population {population_id} did not return a list")
+            entry = single_entry(entries, population_id=population_id)
+        except ConflictingDetail as exc:
+            failures.append(f"{assigned[name]}: {exc}")
+            print(f"  FAIL {assigned[name]}: {exc}", file=sys.stderr, flush=True)
             continue
-        record = parse_population(body)
-        if "latitude" not in record or "longitude" not in record:
-            failures.append((name, "no coordinate printed"))
-            continue
-        slug = slugify(name)
-        if slug in seen:
-            # Two names slugging to one accession would collide in a unique-keyed table. Suffix
-            # rather than drop: a lost population is worse than an ugly id, and it is visible.
-            seen[slug] += 1
-            slug = f"{slug}-{seen[slug]}"
-        else:
-            seen[slug] = 1
-        record.update(pop_id=slug, population=name, source_url=url, retrieved_at=retrieved)
-        rows.append(record)
-        if index % 100 == 0:
-            print(f"  {index}/{len(names)}  kept {len(rows)}  failed {len(failures)}", flush=True)
+        rows.append(
+            record_row(
+                entry, pop_id=assigned[name], population_id=population_id, retrieved=retrieved
+            )
+        )
+        if position % 200 == 0:
+            print(f"  {position:,}/{len(numeric):,}", flush=True)
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with args.out.open("w", encoding="utf-8") as stream:
-        stream.write("\t".join(COLUMNS) + "\n")
-        for record in rows:
-            stream.write("\t".join(str(record.get(c, "")).replace("\t", " ") for c in COLUMNS) + "\n")
-
-    session.close()
-    print(f"\nwrote {args.out}: {len(rows)} populations, {len(failures)} not usable")
-    for name, why in failures[:15]:
-        print(f"  {name[:44]:<44} {why}")
-    if len(failures) > 15:
-        print(f"  ... and {len(failures) - 15} more")
+    write_table(args.out, rows)
+    print(f"\nwrote {args.out}: {len(rows):,} rows")
+    if failures:
+        print(
+            f"\n{len(failures)} population(s) failed; the table is incomplete for them:",
+            file=sys.stderr,
+        )
+        for note in failures:
+            print(f"  - {note}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
