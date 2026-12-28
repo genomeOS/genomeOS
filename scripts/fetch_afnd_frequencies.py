@@ -1,82 +1,336 @@
-"""Harvest AFND allele frequencies directly, rather than reusing a stale redistribution (P1).
+"""Harvest AFND allele frequencies from its JSON API (P1 acquisition, #520).
 
     python scripts/fetch_afnd_frequencies.py --out data/raw/afnd_frequencies.tsv
 
-The pipeline previously read frequencies from
-[slowkow/allelefrequencies](https://github.com/slowkow/allelefrequencies), whose table was last
-built on **2023-03-15**. AFND accepts submissions continuously, so that is three years of new
-populations missing, and it makes the corpus depend on a third party's scrape schedule. This
-fetches from the source.
+AFND was rebuilt in late 2026. The `.asp` result pages this script used to read all return 404 and
+the site now serves a JSON API, documented at https://www.allelefrequencies.net/api-documentation/.
+The output columns are unchanged, so `genomeos.observations.sources.afnd_frequencies`,
+`afnd_cytokines`, `afnd_carriers` and the registry source need no edit.
 
-**Same two-hop logic as `fetch_afnd.py`, and the same licence position** — AFND publishes none, and
-collection proceeds on the assumed-open basis recorded in #117. Deliberately polite: one request at
-a time over a single reused connection, every page cached so a re-run costs nothing and an
-interrupted run resumes.
+**The frequency fields map onto the existing columns without conversion.** `geneFrequency` is a
+fraction and `phenoFrequency` a percentage -- the same 100x split the old columns carried, which
+the adapter already validates through `MAX_FRACTION`. A record showing `geneFrequency` 0.0972
+beside `phenoFrequency` 18.287 confirms it: Hardy-Weinberg puts the carrier rate for an allele
+frequency of 0.0972 at 18.49 per cent.
 
-**Two parsing traps, both of which silently corrupt rather than raise.**
+## The one trap that produces every other one
 
-1. **Do not drop empty cells.** The `% of individuals` column is frequently blank, so filtering
-   empty `<td>`s shifts every later column left and reads a sample size as a frequency. Rows are
-   parsed positionally with blanks preserved.
-2. **Sample sizes carry thousand separators** (`3,732`). Parsing without stripping them yields NaN,
-   which is indistinguishable in a report from a genuinely missing value — it cost 27% of the table
-   the first time this data was ingested.
+**An unrecognised parameter is ignored rather than rejected.** Nothing errors, nothing warns, and
+the response is simply the unfiltered or unpaged set. Two consequences, both verified 2026-12-28:
 
-Loci are read from the search form's own `<select>` rather than hard-coded, so a locus AFND adds
-later is picked up instead of silently omitted.
+- **The paging parameter is `currentPage`, not `page`.** `page`, `page=0`, `pageNumber`, `offset`,
+  `from`, `start` and `pageIndex` are all ignored, so a fetcher asking for `page` receives the
+  first `size` records every time and collects duplicates indefinitely. `iter_records` raises
+  `PagingNotHonoured` the moment a page repeats its predecessor, so a name that stops working is
+  loud rather than silent.
+- **A misspelled filter widens the query instead of failing it.** A mistyped `locus` returns every
+  locus, and those rows would be filed under the gene that was asked for, so `record_row` refuses a
+  record whose allele names a different gene.
 
-**Alleles come at full resolution** (`A*02:17:02:01`), not the two-field form the previous
-redistribution used. `hla_level` did not change what the server returned, so rather than depend on
-a parameter whose effect is unclear this takes everything and leaves the choice downstream:
-summing `A*02:01:01` and `A*02:01:02` within a population gives the two-field frequency, and the
-reverse is not recoverable. Two-field is what the spatial models want — it is what gives
-`DQB1*03:01` its 471 populations — but that is an aggregation, not a fetch.
+`size` caps at 500; `size=501` answers HTTP 400. At least one filter is required; a bare search
+answers 400 `INVALID_SEARCH_CRITERIA`.
+
+## The four families, and where each keeps its data
+
+Each names its unit of work with a different parameter, which is what made two of them look broken:
+KIR takes `gene` rather than `locus`, and cytokine frequencies live under `cytokine-frequencies`
+rather than `allele-frequencies`. Querying either the other way answers 500 or 404.
+
+Work units are read from AFND's own vocabulary endpoints rather than listed here. The old fetcher
+took loci from the search form's `<select>` for the same reason -- a hard-coded list silently omits
+whatever AFND adds -- and probing a guessed list is worse still, since it finds only the units that
+currently hold records: probing found 17 HLA loci where `/hla/loci` reports 35.
+
+Cytokine records have their own shape: a `gene` field of their own and a single `frequency`
+percentage rather than the gene/pheno pair. KIR gene frequencies are presence/absence, so they
+carry a phenotype percentage and a null `geneFrequency`, which lands as an empty cell rather than a
+zero -- a null frequency is unknown, not a measured absence (#231).
+
+One residual puzzle, reported rather than hidden: DPA1 reports 476 records and returns 475 however
+it is paged, and per-region totals sum to one more than per-locus totals. One record in 164,507 is
+counted but not served.
+
+Population coordinates are **not** fetched here. `/populations/population-details?populationId=N`
+restores what `pop6001c.asp` used to give, including `latitude` and `longitude` in the same
+degrees-minutes form as the committed table, so `fetch_afnd.py` is repairable the same way. That
+record also carries an `authorEmail`, which is a personal address and is not something to harvest
+or commit.
 """
 
 from __future__ import annotations
 
 import argparse
-import html
 import http.client
-import re
+import json
+import sys
 import time
 import urllib.parse
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 BASE = "www.allelefrequencies.net"
+API = "/api"
 USER_AGENT = "genomeOS-registry/0.1 (+https://github.com/genomeOS/genomeOS; research use)"
 
-#: Each group's search endpoint and the query parameter naming its locus.
-GROUPS: dict[str, tuple[str, str]] = {
-    "hla": ("/hla6006a.asp", "hla_locus"),
-    "kir": ("/kir6002a.asp", "kir_locus"),
-    "cyt": ("/cyt6001a.asp", "cyt_locus"),
+#: `size=501` answers HTTP 400, so this is the server's ceiling, not a politeness choice.
+MAX_PAGE_SIZE = 500
+
+#: A fraction column above 1.0 means the release changed units under us. The adapter makes the same
+#: check on the written file; making it here means the bad value never reaches disk.
+MAX_FRACTION = 1.0
+
+#: Records AFND counts but will not serve, which is why `totalElements` is a cross-check rather
+#: than the definition of completeness: DPA1 claims 476 and serves 475, DPB1 claims 5,848 and
+#: serves 5,845, and per-region totals sum to one more than per-locus totals. A walk therefore
+#: continues until the server returns an **empty** page rather than a short one, so "there is no
+#: more" is something the server said and not something this script assumed. Any remaining gap is
+#: reported per unit with both numbers and makes the run exit non-zero.
+
+
+@dataclass(frozen=True)
+class Family:
+    """One AFND polymorphism family: where it is searched, how its unit of work is named, where its
+    vocabulary comes from, and which fields its records use."""
+
+    search: str
+    param: str
+    vocabulary: tuple[str, ...]
+    allele_field: str = "allele"
+    gene_field: str | None = None
+    fraction_field: str | None = "geneFrequency"
+    percent_field: str = "phenoFrequency"
+
+
+FAMILIES: dict[str, Family] = {
+    "hla": Family(
+        search="/hla/allele-frequencies/search",
+        param="locus",
+        vocabulary=("/hla/loci?hlaType=classical", "/hla/loci?hlaType=non-classical"),
+    ),
+    "mic": Family(
+        search="/mic/allele-frequencies/search",
+        param="locus",
+        vocabulary=("/mic/loci",),
+    ),
+    # Gene presence/absence, so there is no allele fraction: the percentage column carries it.
+    "kir": Family(
+        search="/kir/gene-frequencies/search",
+        param="gene",
+        vocabulary=("/kir/genes",),
+        fraction_field=None,
+    ),
+    # Genotype frequencies. `afnd_cytokines` splits the allele column on its last space into locus
+    # and genotype call, so the whole `AIF-1/ -932 CC` string has to survive.
+    "cyt": Family(
+        search="/cytokine/cytokine-frequencies/search",
+        param="cytokine",
+        vocabulary=("/cytokine/cytokines",),
+        allele_field="cytokine",
+        gene_field="gene",
+        fraction_field=None,
+        percent_field="frequency",
+    ),
 }
 
 COLUMNS = ("group", "gene", "allele", "population", "indivs_over_n", "alleles_over_2n", "n",
            "retrieved_at")
 
 
+class PagingNotHonoured(RuntimeError):
+    """The server returned the same page twice, so the paging parameter is not being read."""
+
+
+class IncompleteHarvest(RuntimeError):
+    """Fewer records came back than the server said exist."""
+
+
+def family_for(name: str) -> Family:
+    key = name.strip().lower()
+    if key not in FAMILIES:
+        raise ValueError(f"unknown AFND family {name!r}; expected one of {sorted(FAMILIES)}")
+    return FAMILIES[key]
+
+
+def endpoint_for(name: str) -> str:
+    return family_for(name).search
+
+
+def _number(value: object, field: str) -> str:
+    """A frequency as the TSV carries it: the printed value, or empty where AFND has none.
+
+    A null frequency is unknown, not a measured zero. Writing 0 would assert that a rare allele was
+    looked for and not found, the claim #231 refused.
+    """
+    if value is None or value == "":
+        return ""
+    if field == "geneFrequency" and float(value) > MAX_FRACTION:
+        raise ValueError(
+            f"{field} is {value}, above {MAX_FRACTION}: AFND reports the allele fraction here and "
+            f"the individual percentage in phenoFrequency. A fraction over 1.0 means the release "
+            f"changed units, which is a hard error rather than something to rescale (§12)."
+        )
+    return str(value)
+
+
+def gene_for(record: dict, group: str, unit: str) -> str:
+    """The gene a record belongs to.
+
+    HLA alleles name their gene (`DQB1*03:01`); MIC and KIR alleles do not (`A10` under MICA,
+    `2DL1` under gene 2DL1); cytokine records carry a `gene` of their own. Reading the allele for
+    all of them would file every MIC record under gene `A10`, and the variant id asserts family and
+    gene, so a wrong one misstates what was measured (#134).
+    """
+    family = family_for(group)
+    if family.gene_field:
+        named = str(record.get(family.gene_field, "")).strip()
+        if named:
+            return named
+    allele = str(record.get(family.allele_field, "")).strip()
+    if group != "hla" or "*" not in allele:
+        return unit
+    named = allele.split("*", 1)[0]
+    if named.upper() != unit.strip().upper():
+        raise ValueError(
+            f"record for allele {allele!r} names gene {named!r} but the query asked for locus "
+            f"{unit!r}. AFND ignores a parameter it does not recognise instead of rejecting it, so "
+            f"a misspelled locus returns every locus; these rows would be filed under the wrong "
+            f"gene."
+        )
+    return named
+
+
+def record_row(record: dict, group: str, unit: str, retrieved_at: str) -> tuple[str, ...]:
+    """One API record as a row of the output table."""
+    family = family_for(group)
+    allele = str(record.get(family.allele_field, "")).strip()
+    population = str(record.get("population", "")).strip()
+    if not allele or not population:
+        raise ValueError(f"record has no {family.allele_field} or no population: {record!r}")
+    sample = record.get("sampleSize")
+    fraction = (
+        "" if family.fraction_field is None
+        else _number(record.get(family.fraction_field), family.fraction_field)
+    )
+    return (
+        group,
+        gene_for(record, group, unit),
+        allele,
+        population,
+        _number(record.get(family.percent_field), family.percent_field),
+        fraction,
+        "" if sample is None else str(sample),
+        retrieved_at,
+    )
+
+
+def search_path(family: str, filters: dict[str, str], page: int, size: int) -> str:
+    """The request path for one page of a search.
+
+    `currentPage` is the paging parameter. `page` is not one this API has, and it answers an
+    unknown parameter by ignoring it, so spelling it that way returns page one every time.
+    """
+    query = urllib.parse.urlencode({**filters, "currentPage": page, "size": size})
+    return f"{API}{endpoint_for(family)}?{query}"
+
+
+def iter_records(
+    fetch: Callable[[str], dict],
+    family: str,
+    filters: dict[str, str],
+    size: int = MAX_PAGE_SIZE,
+) -> Iterator[dict]:
+    """Every record matching `filters`, walking pages until the server's own total is reached."""
+    if size > MAX_PAGE_SIZE:
+        raise ValueError(
+            f"size {size} exceeds the server's cap of {MAX_PAGE_SIZE}; "
+            f"size={MAX_PAGE_SIZE + 1} answers HTTP 400"
+        )
+    if not filters:
+        raise ValueError(
+            "a search needs at least one filter: a bare query answers HTTP 400 "
+            "INVALID_SEARCH_CRITERIA, and an unrecognised parameter is ignored rather than "
+            "rejected, so an empty filter set would read as the unfiltered corpus"
+        )
+
+    collected = 0
+    total: int | None = None
+    previous: tuple[str, str] | None = None
+    page = 1
+    while True:
+        payload = fetch(search_path(family, filters, page, size))
+        content = list(payload.get("content") or [])
+        if total is None:
+            total = int(payload.get("totalElements") or 0)
+        if not content:
+            break
+
+        allele_field = family_for(family).allele_field
+        first = (str(content[0].get(allele_field)), str(content[0].get("populationId")))
+        if previous is not None and first == previous:
+            raise PagingNotHonoured(
+                f"page {page} of {family} {filters} repeats page {page - 1}: the server is not "
+                f"reading the currentPage parameter and is answering every request with the first "
+                f"{size} records, so pages cannot be walked"
+            )
+        previous = first
+
+        yield from content
+        collected += len(content)
+        if collected >= total:
+            break
+        # Deliberately not `len(content) < size`: AFND counts records it will not serve, so a short
+        # page is not proof of the end. Asking once more and seeing an empty page is.
+        page += 1
+
+    shortfall = (total or 0) - collected
+    if shortfall > 0:
+        raise IncompleteHarvest(
+            f"{family} {filters} served {collected} of the {total} it counts, {shortfall} short, "
+            f"and then returned an empty page. AFND counts records it will not serve, so this is "
+            f"most likely its arithmetic rather than a lost row -- but it is reported rather than "
+            f"assumed."
+        )
+
+
+def work_units(fetch_json: Callable[[str], object], family: str) -> list[str]:
+    """The loci, genes or genotypes to harvest, read from AFND's own vocabulary endpoints.
+
+    De-duplicated, because HLA is read from two lists: a locus named by both `classical` and
+    `non-classical` would otherwise be harvested twice and double every one of its rows.
+    """
+    units: list[str] = []
+    for path in family_for(family).vocabulary:
+        answer = fetch_json(f"{API}{path}")
+        if isinstance(answer, list):
+            units.extend(str(v) for v in answer if str(v).strip())
+    return list(dict.fromkeys(units))
+
+
 class Session:
-    """One HTTPS connection, reused. Opening ~1,200 of them would cost the server far more than
-    it costs us; see the note in `fetch_afnd.py`."""
+    """One HTTPS connection, reused. Opening a fresh one per request would cost the server far more
+    than it costs us."""
 
     def __init__(self, timeout: int) -> None:
-        self.timeout, self._conn = timeout, None
+        self.timeout = timeout
+        self._conn: http.client.HTTPSConnection | None = None
 
-    def get(self, path: str) -> str:
+    def get(self, path: str) -> object:
         for attempt in range(3):
             try:
                 if self._conn is None:
                     self._conn = http.client.HTTPSConnection(BASE, timeout=self.timeout)
-                self._conn.request("GET", path, headers={"User-Agent": USER_AGENT,
-                                                         "Connection": "keep-alive"})
+                self._conn.request(
+                    "GET", path,
+                    headers={"User-Agent": USER_AGENT, "Accept": "application/json",
+                             "Connection": "keep-alive"},
+                )
                 response = self._conn.getresponse()
                 body = response.read()
                 if response.status != 200:
-                    raise RuntimeError(f"HTTP {response.status}")
-                return body.decode("utf-8", errors="replace")
+                    raise RuntimeError(f"HTTP {response.status} for {path}: {body[:200]!r}")
+                return json.loads(body.decode("utf-8", errors="replace"))
             except Exception:  # noqa: BLE001 - retried; a dead connection must not poison the run
                 if self._conn is not None:
                     self._conn.close()
@@ -91,118 +345,108 @@ class Session:
             self._conn.close()
 
 
-def loci_for(body: str, param: str) -> list[str]:
-    """The locus list from the form's own <select>, so a newly added locus is not omitted."""
-    match = re.search(rf'<select[^>]*name=["\']?{param}["\']?[^>]*>(.*?)</select>', body,
-                      re.S | re.I)
-    if not match:
-        return []
-    return [html.unescape(v).strip()
-            for v in re.findall(r'<option[^>]*value=["\']([^"\']*)["\']', match.group(1))
-            if v.strip()]
-
-
-def last_page(body: str, endpoint: str) -> int:
-    pages = re.findall(rf'{re.escape(endpoint.lstrip("/"))}\?page=(\d+)', body)
-    return max((int(p) for p in pages), default=1)
-
-
-#: Column positions in a results row, verified against a real page rather than assumed:
-#:   [0] line  [1] allele  [2] blank  [3] population  [4] % of individuals
-#:   [5] allele frequency  [6] blank  [7] sample size  [8] IMGT link
-#: The two blanks are the trap. An earlier version filtered empty cells and read `[1:6]`, which
-#: shifted every column left, dropped the sample size entirely, and wrote the retrieval date into
-#: it. Nothing raised; the output was simply wrong.
-_COL = {"allele": 1, "population": 3, "indivs": 4, "af": 5, "n": 7}
-
-#: AFND annotates estimates it considers provisional with a trailing `(*)`. The marker is stripped
-#: from the value; it is not a missing value and the row is kept.
-_MARKER = re.compile(r"\s*\(\*\)\s*$")
-
-
-def strip_separators(value: str) -> str:
-    """Remove thousand separators from a numeric field.
-
-    **AFND puts separators in every numeric column, including ones that look like indices.** This
-    has now cost data three separate times: the sample size in an earlier redistribution (33,514
-    rows read as missing), the sample size here, and the row's own line number — which past row 999
-    reads as `4,901`, so a plain `.isdigit()` test rejects the row and skips it silently. Roughly
-    97% of every locus past page ten was being dropped that way.
-
-    Anything parsing an AFND number should go through here.
-    """
-    return value.replace(",", "").strip()
-
-
-def parse_rows(body: str) -> list[tuple[str, str, str, str, str]]:
-    """(allele, population, indivs_over_n, alleles_over_2n, n) per data row."""
-    out = []
-    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S):
-        cells = [re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", c))).strip()
-                 for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S)]
-        if len(cells) <= _COL["n"] or not strip_separators(cells[0]).isdigit():
-            continue
-        value = {k: _MARKER.sub("", cells[i]) for k, i in _COL.items()}
-        if not value["allele"] or not value["population"]:
-            continue
-        out.append((value["allele"], value["population"], value["indivs"], value["af"],
-                    value["n"]))
-    return out
-
-
-def main() -> None:
-    ap = argparse.ArgumentParser()
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Harvest AFND frequencies from the JSON API.")
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--cache", type=Path, default=Path("data/raw/afnd_freq_cache"))
+    ap.add_argument("--families", nargs="*", default=list(FAMILIES))
     ap.add_argument("--delay", type=float, default=0.25)
     ap.add_argument("--timeout", type=int, default=120)
-    ap.add_argument("--groups", nargs="*", default=list(GROUPS))
-    ap.add_argument("--max-pages", type=int, help="cap per locus, for a trial run")
+    ap.add_argument("--size", type=int, default=MAX_PAGE_SIZE)
+    ap.add_argument("--units", nargs="*", help="harvest only these loci/genes, for a trial run")
+    ap.add_argument("--survey", action="store_true",
+                    help="report the work units and their record counts, and write nothing")
     args = ap.parse_args()
 
-    args.cache.mkdir(parents=True, exist_ok=True)
     session = Session(args.timeout)
     retrieved = datetime.now(UTC).date().isoformat()
-    rows: list[tuple[str, ...]] = []
 
-    def page(path: str, key: str) -> str:
-        cached = args.cache / f"{key}.html"
-        if cached.exists():
-            return cached.read_text(encoding="utf-8")
-        body = session.get(path)
-        cached.write_text(body, encoding="utf-8")
+    def fetch(path: str) -> dict:
+        payload = session.get(path)
         time.sleep(args.delay)
-        return body
+        return payload if isinstance(payload, dict) else {}
 
-    for group in args.groups:
-        endpoint, param = GROUPS[group]
-        first = page(endpoint, f"{group}_form")
-        loci = loci_for(first, param)
-        print(f"{group}: {len(loci)} loci -> {loci}", flush=True)
-        for locus in loci:
-            query = urllib.parse.urlencode({param: locus})
-            head = page(f"{endpoint}?{query}", f"{group}_{locus}_p1")
-            total = last_page(head, endpoint)
-            if args.max_pages:
-                total = min(total, args.max_pages)
-            found = 0
-            for number in range(1, total + 1):
-                body = head if number == 1 else page(
-                    f"{endpoint}?page={number}&{query}", f"{group}_{locus}_p{number}"
-                )
-                for allele, population, indiv, af, n in parse_rows(body):
-                    rows.append((group, locus, allele, population, indiv, af, n, retrieved))
-                    found += 1
-            print(f"  {group}/{locus}: {total} pages, {found} rows", flush=True)
+    def fetch_json(path: str) -> object:
+        payload = session.get(path)
+        time.sleep(args.delay)
+        return payload
 
-    session.close()
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    with args.out.open("w", encoding="utf-8") as stream:
-        stream.write("\t".join(COLUMNS) + "\n")
-        for row in rows:
-            stream.write("\t".join(str(c).replace("\t", " ") for c in row) + "\n")
-    print(f"\nwrote {args.out}: {len(rows):,} rows")
+    rows: list[tuple[str, ...]] = []
+    failures: list[str] = []
+    shortfalls: list[str] = []
+    refusals: list[str] = []
+    try:
+        for name in args.families:
+            family = family_for(name)
+            units = work_units(fetch_json, name)
+            if args.units:
+                wanted = {u.lower() for u in args.units}
+                units = [u for u in units if u.lower() in wanted]
+            print(f"{name}: {len(units)} {family.param} value(s)", flush=True)
+
+            for unit in units:
+                filters = {family.param: unit}
+                if args.survey:
+                    head = fetch(search_path(name, filters, 1, 1))
+                    total = int(head.get("totalElements") or 0)
+                    if total:
+                        print(f"  {name}/{unit}: {total:,}", flush=True)
+                    continue
+                found = 0
+                refused: list[str] = []
+                try:
+                    for record in iter_records(fetch, name, filters, args.size):
+                        # A record is refused on its own, not with its locus: one population with
+                        # its two frequency columns transposed must not cost the other 38,000 rows.
+                        try:
+                            rows.append(record_row(record, name, unit, retrieved))
+                        except ValueError as exc:
+                            refused.append(
+                                f"{record.get('population')!r} {record.get(family.allele_field)!r}:"
+                                f" {exc}"
+                            )
+                            continue
+                        found += 1
+                except IncompleteHarvest as exc:
+                    shortfalls.append(f"{name}/{unit}: {exc}")
+                except (PagingNotHonoured, ValueError) as exc:
+                    failures.append(f"{name}/{unit}: {exc}")
+                    print(f"  FAIL {name}/{unit}: {exc}", file=sys.stderr)
+                if refused:
+                    refusals.extend(f"{name}/{unit} {note}" for note in refused)
+                if found or refused:
+                    print(f"  {name}/{unit}: {found:,} rows"
+                          f"{f', {len(refused)} refused' if refused else ''}", flush=True)
+    finally:
+        session.close()
+
+    if args.survey:
+        return 0
+
+    if rows:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with args.out.open("w", encoding="utf-8") as stream:
+            stream.write("\t".join(COLUMNS) + "\n")
+            for row in rows:
+                stream.write("\t".join(str(c).replace("\t", " ") for c in row) + "\n")
+        print(f"\nwrote {args.out}: {len(rows):,} rows")
+
+    if refusals:
+        print(f"\n{len(refusals)} record(s) refused, and left out of the file:", file=sys.stderr)
+        for note in refusals:
+            print(f"  - {note}", file=sys.stderr)
+    if shortfalls:
+        print(f"\n{len(shortfalls)} unit(s) served fewer records than AFND counts. The rows it "
+              f"did serve are in the file; the gap is AFND's count, reported rather than "
+              f"assumed:", file=sys.stderr)
+        for note in shortfalls:
+            print(f"  - {note}", file=sys.stderr)
+    if failures:
+        print(f"\n{len(failures)} unit(s) failed outright; the file is incomplete for them:",
+              file=sys.stderr)
+        for note in failures:
+            print(f"  - {note}", file=sys.stderr)
+    return 1 if (failures or shortfalls or refusals) else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
