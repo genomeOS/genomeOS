@@ -48,10 +48,20 @@ import argparse
 import csv
 import http.client
 import json
+import os
 import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+
+from genomeos.registry.sources.afnd import parse_dms
+
+#: The released `afnd-2026-08` registry's input, published at
+#: ``releases/2026-10-17/raw/afnd_populations.tsv`` and byte-identical to it. A released registry
+#: version is immutable, so a refetch never writes here: it writes a new version's table, and the
+#: corrections it carries reach the Atlas when that version is cut, not by rewriting history.
+FROZEN_OUT = Path("data/raw/afnd_populations.tsv")
+DEFAULT_OUT = Path("data/raw/afnd/2026-12/afnd_populations.tsv")
 
 BASE = "www.allelefrequencies.net"
 
@@ -82,12 +92,41 @@ FIELDS = {
 COLUMNS = ("pop_id", "population", *FIELDS.values(), "source_url", "retrieved_at")
 
 
+class FrozenTable(Exception):
+    """The output path is a released registry version's input, which cannot be rewritten."""
+
+
 class PopulationWithdrawn(Exception):
     """A published population is absent upstream. §12: never silently drop a row."""
 
 
 class ConflictingDetail(Exception):
     """`population-details` returned nothing, or entries that disagree about the population."""
+
+
+def check_out_path(out: Path) -> None:
+    """Refuse to write over a released registry version's input."""
+    if Path(os.path.normpath(out)).parts[-len(FROZEN_OUT.parts) :] == FROZEN_OUT.parts:
+        raise FrozenTable(
+            f"{out} is the released afnd-2026-08 registry's input, published byte-for-byte at "
+            f"releases/2026-10-17/raw/afnd_populations.tsv. A released registry version is "
+            f"immutable: write a new version's table instead (default {DEFAULT_OUT})."
+        )
+
+
+def is_placeable(row: object) -> bool:
+    """Whether the registry can place this row, decided by the registry's own parser.
+
+    The registry build refuses *any* refused row (v1 §12), so a row it cannot place must not be
+    written as though it could. AFND publishes three populations whose coordinate is ``0\u00b0 0'``
+    with no hemisphere, which is not a coordinate: `parse_dms` reads it as unreadable and the
+    registry would stop the build over it.
+    """
+    if not isinstance(row, dict):
+        return False
+    lat = parse_dms(row.get("latitude"), axis="lat")
+    lon = parse_dms(row.get("longitude"), axis="lon")
+    return lat is not None and lon is not None
 
 
 def slug_for(name: str) -> str:
@@ -232,7 +271,7 @@ class Session:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, default=Path("data/raw/afnd_populations.tsv"))
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--delay", type=float, default=0.25, help="seconds between requests")
     parser.add_argument("--timeout", type=int, default=60)
     parser.add_argument(
@@ -242,6 +281,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    check_out_path(args.out)
     retrieved = datetime.now(UTC).date().isoformat()
     session = Session(args.timeout)
 
@@ -264,6 +304,7 @@ def main() -> int:
 
     rows: list[tuple[str, ...]] = []
     failures: list[str] = []
+    unplaceable: list[str] = []
     for position, (name, population_id) in enumerate(sorted(numeric.items()), start=1):
         time.sleep(args.delay)
         try:
@@ -275,6 +316,12 @@ def main() -> int:
             failures.append(f"{assigned[name]}: {exc}")
             print(f"  FAIL {assigned[name]}: {exc}", file=sys.stderr, flush=True)
             continue
+        if not is_placeable(entry):
+            unplaceable.append(
+                f"{assigned[name]}  {name!r}  latitude={entry.get('latitude')!r} "
+                f"longitude={entry.get('longitude')!r}"
+            )
+            continue
         rows.append(
             record_row(
                 entry, pop_id=assigned[name], population_id=population_id, retrieved=retrieved
@@ -285,6 +332,16 @@ def main() -> int:
 
     write_table(args.out, rows)
     print(f"\nwrote {args.out}: {len(rows):,} rows")
+    if unplaceable:
+        print(
+            f"\n{len(unplaceable)} population(s) AFND publishes without a usable coordinate, left "
+            f"out because the registry build refuses a row it cannot place (§12). They are named "
+            f"here rather than dropped quietly, and this run exits non-zero so a script cannot miss "
+            f"them:",
+            file=sys.stderr,
+        )
+        for note in unplaceable:
+            print(f"  - {note}", file=sys.stderr)
     if failures:
         print(
             f"\n{len(failures)} population(s) failed; the table is incomplete for them:",
@@ -292,8 +349,7 @@ def main() -> int:
         )
         for note in failures:
             print(f"  - {note}", file=sys.stderr)
-        return 1
-    return 0
+    return 1 if (failures or unplaceable) else 0
 
 
 if __name__ == "__main__":

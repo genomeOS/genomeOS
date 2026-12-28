@@ -194,3 +194,45 @@ def test_a_written_file_round_trips_through_the_reader_the_adapter_uses(tmp_path
     assert parsed[0]["pop_id"] == "albania"
     assert parsed[0]["latitude"] == "41\u00b0 0' N"
     assert len(parsed) == 1
+
+
+class TestTheFrozenTableIsNotOverwritten:
+    """`data/raw/afnd_populations.tsv` is the released `afnd-2026-08` registry's input, published at
+    `releases/2026-10-17/raw/afnd_populations.tsv` and byte-identical to it. Rewriting it would
+    retroactively change what a released registry version means, so a refetch goes to a new path and
+    becomes a new registry version."""
+
+    def test_the_legacy_path_is_refused_as_an_output(self) -> None:
+        with pytest.raises(fp.FrozenTable, match="released"):
+            fp.check_out_path(Path("data/raw/afnd_populations.tsv"))
+
+    def test_the_legacy_path_is_refused_however_it_is_spelled(self) -> None:
+        with pytest.raises(fp.FrozenTable):
+            fp.check_out_path(Path("./data/raw/./afnd_populations.tsv"))
+
+    def test_a_versioned_path_is_accepted(self) -> None:
+        fp.check_out_path(Path("data/raw/afnd/2026-12/afnd_populations.tsv"))
+
+    def test_the_default_output_is_versioned(self) -> None:
+        assert fp.DEFAULT_OUT == Path("data/raw/afnd/2026-12/afnd_populations.tsv")
+
+
+class TestUnplaceablePopulations:
+    """The registry build refuses *any* refused row (v1 §12), so a row the registry cannot place
+    cannot be written as though it could. AFND publishes three such populations: `0\u00b0 0'` with no
+    hemisphere, which is not a coordinate."""
+
+    def test_a_coordinate_with_no_hemisphere_is_unplaceable(self) -> None:
+        assert not fp.is_placeable({"latitude": "0\u00b0 0'", "longitude": "0\u00b0 0'"})
+
+    def test_a_real_coordinate_is_placeable(self) -> None:
+        assert fp.is_placeable({"latitude": "41\u00b0 0' N", "longitude": "20\u00b0 0' E"})
+
+    def test_placeability_is_decided_by_the_registry_adapter_itself(self) -> None:
+        """Not by a second rule kept in step by hand: the fetcher asks the same parser the registry
+        uses, so the two cannot drift apart."""
+        from genomeos.registry.sources import afnd as registry
+        assert fp.parse_dms is registry.parse_dms
+
+    def test_a_blank_coordinate_is_unplaceable_too(self) -> None:
+        assert not fp.is_placeable({"latitude": "", "longitude": ""})
