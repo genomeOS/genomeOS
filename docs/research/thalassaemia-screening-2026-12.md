@@ -67,8 +67,8 @@ The entity key is `phenotype:thalassaemia-trait`, the key decided on #515.
 
 ## The properties that change how §8 must be scored
 
-**1. Five assay classes, not one number.** `assay` is the phenotype class as the ledger records it
-from the source:
+**1. Five assay classes, not one number; `PARITY_ASSAY` selects the one golden test 3 scores against.**
+`assay` is the phenotype class as the ledger records it from the source:
 
 | assay | rows |
 |---|---:|
@@ -78,9 +78,11 @@ from the source:
 | thalassaemia trait | 3 |
 | βδ -Thal/ HPFH | 2 |
 
-Only the β-thalassaemia trait wordings are the same measurement. A combined alpha-or-beta screen is
-not comparable to a β-thalassaemia trait rate, and delta-beta and HPFH are other classes. A scorer
-must pick a class rather than pool them.
+`PARITY_ASSAY = "beta-thalassaemia trait"` and `parity_rows()` returns those 85 rows: that is the
+class golden test 3 scores against. A combined alpha-or-beta screen is not comparable to a
+β-thalassaemia trait rate, and delta-beta and HPFH are other classes; the three old `thalassaemia
+trait` rows do not name the type. The other four classes stay in the table and are not pooled with
+the parity subset.
 
 **2. Counts are printed, or the sum of printed rows.** `count_basis` is `reported` for 111 rows and
 `summed` for 5: the four Delhi zones (Table 3 prints only per-school rows) and Karditsa (Table I rows
@@ -147,6 +149,13 @@ PMID added.
 cross-sectional survey (one district or county randomly sampled per city, 91 hospitals selected by
 delivery numbers, pregnant women and husbands at delivery), which is an explicit population survey
 design. Say if `carrier_screening` is wanted for antenatal couples.
+
+## Second review (2026-12-28)
+
+bschilder verified the eight fixes row by row and asked for one more item: the five assay classes had
+a rule in prose but no code path. Added `PARITY_ASSAY = "beta-thalassaemia trait"` and
+`parity_rows()` (85 rows), and the test now asserts that the selector returns only that class and
+the count it returns.
 
 ## What is not in this table
 

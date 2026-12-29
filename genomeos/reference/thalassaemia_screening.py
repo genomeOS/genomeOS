@@ -33,12 +33,15 @@ districts and Sassari province were re-geocoded to their boundary polygons; Oman
 Natural Earth bounding box; sampling years come from the papers, not the publication year
 (`sampling_year_lower` / `sampling_year_upper`). The Mumbai Bohri row (3/76) was added.
 
-**Five assay classes, not one number.** The `assay` column is the phenotype class as the ledger
-records it from the source: `beta-thalassaemia trait` (85 rows), `thalassaemia carrier (alpha or
-beta combined)` (21), `delta-beta thalassaemia` (5), `thalassaemia trait` (3), `βδ -Thal/ HPFH`
-(2). Only the β-thalassaemia trait wordings are the same measurement; a combined alpha-or-beta
-screen is not comparable to a β-thalassaemia trait rate, and delta-beta and HPFH are other
-classes. A scorer must pick a class rather than pool them.
+**Five assay classes, not one number; `PARITY_ASSAY` selects the one golden test 3 scores against.**
+The `assay` column is the phenotype class as the ledger records it from the source:
+`beta-thalassaemia trait` (85 rows), `thalassaemia carrier (alpha or beta combined)` (21),
+`delta-beta thalassaemia` (5), `thalassaemia trait` (3), `βδ -Thal/ HPFH` (2). `PARITY_ASSAY` is
+`beta-thalassaemia trait` and `parity_rows()` returns those 85 rows: golden test 3 is the
+β-thalassaemia parity test, and this is the class whose source wording names beta-thalassaemia
+trait. The other four stay in the table and are never pooled with it: a combined alpha-or-beta
+screen is not comparable to a β-thalassaemia trait rate, delta-beta and HPFH are other classes, and
+the three old `thalassaemia trait` rows do not name the type.
 
 **Counts: printed, or a sum of printed rows.** `count_basis` is `reported` for 111 rows: the source
 prints a denominator, a count and a percentage that recomputes from them (within the ledger's
@@ -140,6 +143,11 @@ ASSAY_CLASSES: frozenset[str] = frozenset(
     }
 )
 
+#: The assay class golden test 3 scores against. Golden test 3 is the β-thalassaemia parity test, so
+#: this is the class whose source wording names beta-thalassaemia trait. The other four assay
+#: classes are different phenotypes and are never pooled with it.
+PARITY_ASSAY = "beta-thalassaemia trait"
+
 READING_LEVELS: frozenset[str] = frozenset({"full_text", "abstract"})
 
 
@@ -208,6 +216,15 @@ def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
 def truth_rows() -> pd.DataFrame:
     """One row per screening measurement: place, class, design, counts, frequency and source."""
     return read_truth_rows(DATA_PATH)
+
+
+def parity_rows(frame: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The rows golden test 3 scores against: the `beta-thalassaemia trait` class (85 of 116 rows).
+
+    The other four assay classes stay in the table and are not pooled with this subset.
+    """
+    frame = truth_rows() if frame is None else frame
+    return frame.loc[frame["assay"] == PARITY_ASSAY].reset_index(drop=True)
 
 
 @lru_cache(maxsize=1)

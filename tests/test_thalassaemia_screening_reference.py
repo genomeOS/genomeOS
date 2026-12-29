@@ -19,10 +19,12 @@ from genomeos.reference.thalassaemia_screening import (
     ASSAY_CLASSES,
     COUNT_BASIS,
     DESIGN_CLASSES,
+    PARITY_ASSAY,
     POPULATIONS_PATH,
     READING_LEVELS,
     VARIANT_ID,
     aliases,
+    parity_rows,
     populations,
     read_truth_rows,
     truth_rows,
@@ -55,11 +57,8 @@ def test_design_classes_are_from_the_closed_set(targets):
 
 
 def test_the_assay_classes_are_not_pooled(targets):
-    """A combined alpha-or-beta screen is not a beta-thalassaemia trait rate.
-
-    Five phenotype classes are carried as the ledger records them. Pooling them, or letting a
-    new wording in silently, would score a different measurement.
-    """
+    """Golden test 3 scores against one class only: `parity_rows()` returns the 85
+    beta-thalassaemia trait rows and nothing from the other four phenotype classes."""
     assert set(targets["assay"]) == ASSAY_CLASSES
     assert targets["assay"].value_counts().to_dict() == {
         "beta-thalassaemia trait": 85,
@@ -68,6 +67,16 @@ def test_the_assay_classes_are_not_pooled(targets):
         "thalassaemia trait": 3,
         "βδ -Thal/ HPFH": 2,
     }
+    assert PARITY_ASSAY == "beta-thalassaemia trait"
+    parity = parity_rows()
+    assert len(parity) == 85
+    assert set(parity["assay"]) == {PARITY_ASSAY}
+    assert parity["source_record_id"].is_unique
+    assert set(parity["source_record_id"]) == set(
+        targets.loc[targets["assay"] == PARITY_ASSAY, "source_record_id"]
+    )
+    assert not (set(parity["assay"]) & (set(ASSAY_CLASSES) - {PARITY_ASSAY}))
+    assert len(targets) - len(parity) == 31
 
 
 def test_counts_are_reported_or_summed_and_not_derived(targets):
