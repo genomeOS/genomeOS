@@ -27,8 +27,10 @@ only source that prints them) and blank elsewhere.
 
 **Rows overlap in one place.** The Sugarman pan-ethnic total includes the six ethnic groups and 2,798
 mixed/other and 17,235 "not provided" people. Do not pool the pan-ethnic row with the group rows.
-`part_of` names the broader row a group row is contained in (`us-pan-ethnic` for the six groups), so a
-scorer can exclude overlapping rows without reading a note.
+`part_of` names the broader row a group row is contained in (`us-pan-ethnic` for the six groups), and
+`parity_rows()` applies it: it drops the six group rows and returns the 14 that do not overlap (the
+pan-ethnic total plus the 13 programmes outside Sugarman; two of the 14 are convenience samples, flagged
+by `design_class`).
 
 **Assay and geography.** 18 rows are carrier screening offered to pregnant women or other
 reproductive-age individuals in a defined place (Taiwan, Gansu, Dongguan, Shenzhen, Chongqing, Ningde,
@@ -144,3 +146,16 @@ def read_truth_rows(path: Path = DATA_PATH) -> pd.DataFrame:
 def truth_rows() -> pd.DataFrame:
     """One row per screened population: counts, observed frequency, design, citation."""
     return read_truth_rows(DATA_PATH)
+
+
+def parity_rows(frame: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The rows golden test 3 scores against: the 14 rows with no `part_of` parent also in the frame.
+
+    The six Sugarman group rows are inside the pan-ethnic total, so they are dropped and the
+    pan-ethnic row is kept. The 14 that remain are that row plus the 13 programmes outside Sugarman;
+    two of them are convenience samples (`design_class == "convenience"`), which a scorer can filter.
+    """
+    frame = truth_rows() if frame is None else frame
+    present = set(frame["place_id"])
+    keep = frame["part_of"].isna() | ~frame["part_of"].isin(present)
+    return frame.loc[keep].reset_index(drop=True)

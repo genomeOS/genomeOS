@@ -31,12 +31,15 @@ was defined. `dna_confirmed` (2 rows: both New York) is the HEXA genotype; `enzy
 Madison, New England, US multi-site, Montreal) is serum or platelet hexosaminidase A activity,
 which also flags pseudodeficiency alleles; `unknown` (1 row: Australia) is not stated by the paper.
 
-**Golden test 3 scores against the DNA-confirmed rows** (`parity_rows()`; 2 rows). Only a DNA-based
-carrier count measures the same thing as a variant-based estimate; the enzyme-defined rows are kept
-and labelled, not pooled with it.
+**Golden test 3 scores against the DNA-confirmed rows, with `part_of` applied** (`parity_rows()`; 1
+row). Two rows are DNA-confirmed; the 100% Ashkenazi Jewish row is `part_of` the all-screenees row,
+which is also in the frame, so `parity_rows()` drops the contained row and returns the all-screenees
+row (69/2,198). Only a DNA-based carrier count measures the same thing as a variant-based estimate;
+the enzyme-defined rows are kept and labelled, not pooled with it.
 
 **`part_of` names the broader row a row is contained in** (the New York 100% Ashkenazi Jewish row is
-`part_of` the all-screenees row), so a scorer can exclude overlapping rows without reading a note.
+`part_of` the all-screenees row), and `parity_rows()` uses it to exclude a row whose parent is also
+in the frame.
 
 **Reading level.** 5 rows were read in full text (Australia; both New York rows; Madison; New
 England) and 2 from the abstract (US multi-site, Montreal). Revised 2026-12-21 after review: the
@@ -159,10 +162,15 @@ def truth_rows() -> pd.DataFrame:
 
 
 def parity_rows(frame: pd.DataFrame | None = None) -> pd.DataFrame:
-    """The rows golden test 3 scores against: the DNA-confirmed carrier counts (2 New York rows).
+    """The rows golden test 3 scores against: the DNA-confirmed counts, with `part_of` applied.
 
-    The four enzyme_defined rows and the one unknown-assay row stay in the table, labelled, but
-    they are a different measurement and must not be pooled with this subset.
+    Two rows are DNA-confirmed, both New York. The 100% Ashkenazi Jewish row is `part_of` the
+    all-screenees row, which is also in the frame, so it is excluded and the all-screenees row is the
+    one scored (69/2,198). The four enzyme_defined rows and the one unknown-assay row stay in the
+    table, labelled, but they are a different measurement and must not be pooled with this subset.
     """
     frame = truth_rows() if frame is None else frame
-    return frame.loc[frame["assay"] == PARITY_ASSAY].reset_index(drop=True)
+    dna = frame.loc[frame["assay"] == PARITY_ASSAY]
+    present = set(frame["place_id"])
+    kept = dna.loc[dna["part_of"].isna() | ~dna["part_of"].isin(present)]
+    return kept.reset_index(drop=True)

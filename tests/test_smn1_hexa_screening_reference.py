@@ -198,7 +198,7 @@ def test_hexa_the_two_abstract_only_rows_are_the_expected_ones(hexa):
 
 
 def test_hexa_assay_classes_and_the_parity_subset(hexa):
-    """Golden test 3 scores against the DNA-confirmed rows; the rest are labelled, not pooled."""
+    """Golden test 3 scores against the DNA-confirmed rows with part_of applied: 1 row, not 2."""
     assert hexa["assay"].value_counts().to_dict() == {
         "enzyme_defined": 4, "dna_confirmed": 2, "unknown": 1,
     }
@@ -206,9 +206,24 @@ def test_hexa_assay_classes_and_the_parity_subset(hexa):
         "new-york-ashkenazi-jewish", "new-york-all-screenees",
     }
     parity = hexa_screening.parity_rows()
-    assert len(parity) == 2
-    assert set(parity["place_id"]) == {"new-york-ashkenazi-jewish", "new-york-all-screenees"}
     assert hexa_screening.PARITY_ASSAY == "dna_confirmed"
+    assert set(parity["place_id"]) == {"new-york-all-screenees"}
+    assert len(parity) == 1
+    assert parity.loc[0, "carriers"] == 69 and parity.loc[0, "n_tested"] == 2198
+    # the returned set is non-overlapping: no returned row is part_of another returned row
+    assert not parity["part_of"].isin(set(parity["place_id"])).any()
+
+
+def test_smn1_parity_rows_drop_the_six_contained_group_rows(smn1):
+    """Golden test 3 scores against the 14 non-overlapping rows: pan-ethnic plus 13 programmes."""
+    parity = smn1_screening.parity_rows()
+    groups = {"us-caucasian", "us-ashkenazi-jewish", "us-asian", "us-hispanic",
+              "us-asian-indian", "us-african-american"}
+    assert len(parity) == 14
+    assert set(parity["place_id"]) == set(smn1["place_id"]) - groups
+    assert "us-pan-ethnic" in set(parity["place_id"])
+    assert not parity["part_of"].isin(set(parity["place_id"])).any()
+    assert set(parity["design_class"]) == {"carrier_screening", "convenience"}
 
 
 def test_hexa_part_of_marks_the_subset_row(hexa):

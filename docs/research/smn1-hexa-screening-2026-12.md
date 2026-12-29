@@ -48,8 +48,9 @@ Indian and African American rows must not mention them.
 
 **The Sugarman rows overlap.** The pan-ethnic total includes the six ethnic groups plus 2,798
 mixed/other and 17,235 “not provided”. Six groups sum to 48,438; the pan-ethnic row alone is 68,471.
-`part_of` is `us-pan-ethnic` for the six group rows, so a scorer can exclude them without reading a
-note.
+`part_of` is `us-pan-ethnic` for the six group rows, and `parity_rows()` applies it: it drops the six
+group rows and returns the 14 non-overlapping rows (the pan-ethnic total plus the 13 programmes
+outside Sugarman; two of the 14 are convenience samples, flagged by `design_class`).
 
 **Thirteen programmes outside Sugarman**, all in defined regions: Taiwan 107,611; Gansu (Lanzhou)
 39,647; Dongguan 35,145; Shenzhen 22,913; Chongqing 17,926; Ningde (Fujian) 6,035; Victoria (Australia)
@@ -87,9 +88,11 @@ enzyme activity, DNA, or both, and the count depends on that definition: enzyme 
 | `enzyme_defined` | 4 | Madison; New England; US multi-site; Montreal |
 | `unknown` | 1 | Australia (the paper does not say) |
 
-**Golden test 3 scores against the DNA-confirmed rows** — `parity_rows()` returns the two New York
-rows. Only a DNA-based carrier count measures the same thing as a variant-based estimate; the
-enzyme-defined rows are kept and labelled, not pooled with it.
+**Golden test 3 scores against the DNA-confirmed rows, de-overlapped by `part_of`** — `parity_rows()`
+returns one row: New York all screenees (69/2,198). Two rows are DNA-confirmed; the 100% Ashkenazi
+Jewish row is `part_of` the all-screenees row, which is in the same frame, so it is dropped. Only a
+DNA-based carrier count measures the same thing as a variant-based estimate; the enzyme-defined rows
+are kept and labelled, not pooled with it.
 
 - **New York 2010** excludes p.R247W and p.R249W from its combined frequency: 37/1,015 (100% Ashkenazi
   Jewish) and 69/2,198 (all screenees) — a subset pair; `part_of` marks the smaller as inside the
@@ -125,6 +128,15 @@ column added to both tables; loaders allow a zero-carrier row.
 
 Minor: Ningde dates, Australia spans, Gansu dates, Lew assay = unknown.
 
+## Second review (2026-12-28)
+
+bschilder verified the four fixes and asked for one more: `parity_rows()` returned both New York
+rows, and the 100% Ashkenazi Jewish row is `part_of` the all-screenees row, so golden test 3 would
+count 1,015 screenees and 37 carriers twice. `parity_rows()` now applies `part_of`: it drops a row
+whose target is also in the frame and returns one row, New York all screenees (69/2,198). The test
+asserts the returned set is non-overlapping. SMN1 got the equivalent helper: `parity_rows()` drops
+the six Sugarman group rows and returns the 14 non-overlapping rows.
+
 ## What is not in these tables
 
 - **Incidence-derived frequencies.** The Quebec French-Canadian 2020 paper (PMID 32302469) derives
@@ -140,7 +152,7 @@ Minor: Ningde dates, Australia spans, Gansu dates, Lew assay = unknown.
 
 ## Reproduce
 
-`python -m pytest tests/test_smn1_hexa_screening_reference.py -q` — 24 tests: row counts, closed
+`python -m pytest tests/test_smn1_hexa_screening_reference.py -q` — 25 tests: row counts, closed
 vocabularies, arithmetic, confidence intervals, the Sugarman adjusted-vs-observed distinction, the
 assay classes and parity subset, `part_of`, the corrected notes, the missing DOI, zero-carrier
 tolerance and two refusal cases.
